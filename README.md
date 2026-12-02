@@ -80,7 +80,10 @@ how long the link is valid → Create installer.
 - Windows: download and run the .exe. It asks for admin rights once, installs to
   `C:\Program Files\Remora` and registers the **Remora Agent** Windows service. The
   computer is then reachable whenever it's on, including at the sign-in and lock screen and
-  during UAC prompts, and technicians can send Ctrl+Alt+Del.
+  during UAC prompts, and technicians can send Ctrl+Alt+Del. A small Remora icon sits by
+  the clock for the signed-in user: green dot when connected to the server, blue while a
+  technician is connected (with a notification when one joins), amber while connecting,
+  red when stopped. Click it for details.
 - macOS / Linux: paste the shown command into a terminal (it uses `sudo`). macOS then asks
   for **Screen Recording** and **Accessibility** permission; both are needed.
 

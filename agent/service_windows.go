@@ -75,6 +75,7 @@ func runService() {
 func (agentService) Execute(_ []string, req <-chan svc.ChangeRequest, status chan<- svc.Status) (bool, uint32) {
 	status <- svc.Status{State: svc.StartPending}
 	stop := make(chan struct{})
+	prepareStatusDir()
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() { defer wg.Done(); superviseHelper(stop) }()
@@ -98,6 +99,7 @@ func (agentService) Execute(_ []string, req <-chan svc.ChangeRequest, status cha
 type helperProc struct {
 	session uint32
 	proc    windows.Handle
+	started time.Time
 }
 
 func (h *helperProc) running() bool {
@@ -118,9 +120,11 @@ func (h *helperProc) kill() {
 }
 
 func superviseHelper(stop <-chan struct{}) {
-	var cur *helperProc
+	var cur, tray *helperProc
 	backoff := time.Second
-	defer func() { cur.kill() }()
+	var trayNext time.Time
+	trayWait := 5 * time.Second
+	defer func() { cur.kill(); tray.kill() }()
 	for {
 		sid := windows.WTSGetActiveConsoleSessionId()
 		if sid != 0xFFFFFFFF {
@@ -128,6 +132,28 @@ func superviseHelper(stop <-chan struct{}) {
 				log.Printf("console moved to session %d; restarting helper", sid)
 				cur.kill()
 				cur = nil
+			}
+			// Tray icon for whoever is signed in at the console (none at the sign-in screen).
+			if tray != nil && (tray.session != sid || !tray.running()) {
+				if tray.session == sid && time.Since(tray.started) < time.Minute {
+					trayNext = time.Now().Add(trayWait) // it keeps exiting: back off
+					if trayWait < 5*time.Minute {
+						trayWait *= 2
+					}
+				} else {
+					trayWait = 5 * time.Second
+				}
+				tray.kill()
+				tray = nil
+			}
+			if tray == nil && time.Now().After(trayNext) {
+				if t, err := launchTray(sid); err == nil {
+					log.Printf("tray icon started in session %d", sid)
+					tray = t
+				} else if err != windows.ERROR_NO_TOKEN {
+					log.Printf("launch tray in session %d: %v", sid, err)
+					trayNext = time.Now().Add(30 * time.Second)
+				}
 			}
 			if !cur.running() {
 				if cur != nil {
@@ -192,7 +218,34 @@ func launchHelper(sid uint32) (*helperProc, error) {
 	}
 	windows.CloseHandle(pi.Thread)
 	go readHelperRequests(os.NewFile(uintptr(rd), "helper-stdout"))
-	return &helperProc{session: sid, proc: pi.Process}, nil
+	return &helperProc{session: sid, proc: pi.Process, started: time.Now()}, nil
+}
+
+// launchTray starts "remora-agent.exe tray" as the user signed in to the given session,
+// with that user's normal (not elevated) rights. Returns ERROR_NO_TOKEN when nobody is
+// signed in there.
+func launchTray(sid uint32) (*helperProc, error) {
+	var tok windows.Token
+	if err := windows.WTSQueryUserToken(sid, &tok); err != nil {
+		return nil, err
+	}
+	defer tok.Close()
+	var env *uint16
+	if err := windows.CreateEnvironmentBlock(&env, tok, false); err != nil {
+		return nil, fmt.Errorf("environment: %w", err)
+	}
+	defer windows.DestroyEnvironmentBlock(env)
+	exe, _ := os.Executable()
+	cmdline, _ := windows.UTF16PtrFromString(fmt.Sprintf(`"%s" tray`, exe))
+	desktop, _ := windows.UTF16PtrFromString(`winsta0\default`)
+	si := &windows.StartupInfo{Cb: uint32(unsafe.Sizeof(windows.StartupInfo{})), Desktop: desktop}
+	var pi windows.ProcessInformation
+	if err := windows.CreateProcessAsUser(tok, nil, cmdline, nil, nil, false,
+		windows.CREATE_UNICODE_ENVIRONMENT|windows.CREATE_NO_WINDOW, env, nil, si, &pi); err != nil {
+		return nil, err
+	}
+	windows.CloseHandle(pi.Thread)
+	return &helperProc{session: sid, proc: pi.Process, started: time.Now()}, nil
 }
 
 func readHelperRequests(f *os.File) {

@@ -45,6 +45,14 @@ sign-in screen, lock screen and UAC prompts. Ctrl+Alt+Del is sent by the service
 (`SendSAS`), at the helper's request over a pipe. The machine key is readable only by SYSTEM
 and Administrators.
 
+**Tray icon.** The service also starts `remora-agent.exe tray` for the user signed in at
+the console, with that user's own (non-elevated) token. The helper writes its connection
+state to `%ProgramData%\Remora\status\status.json`, the only part of the agent folder that
+ordinary users can read, and refreshes it every 15 s; the tray reads it every 2 s and also
+asks the service manager whether the service is running. The tray holds no secrets and
+sends nothing anywhere. On Windows 11 it asks to be shown next to the clock the first time
+only, so a user who later hides it keeps that choice.
+
 ## Transport: why relay first, WebRTC later
 
 The MVP sends JPEG frames through the server over WebSockets, with one frame in flight
