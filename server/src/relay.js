@@ -92,7 +92,7 @@ export function createRelay({ authenticateUpgrade, clientIp }) {
     db.prepare('UPDATE machines SET hostname=?, os=?, username=?, last_seen=?, last_ip=? WHERE id=?')
       .run(info.hostname, info.os, info.username, now(), ip, machine.id);
     const agent = {
-      ws, id: machine.id, kind: machine.kind, ip,
+      ws, id: machine.id, kind: machine.kind, ip, version: String(msg.version || '').slice(0, 20),
       viewers: new Map(),          // viewerId -> viewer
       consented: new Set(),        // user ids allowed during this connection
       info: null, quality: null, streaming: false,
@@ -342,6 +342,15 @@ export function askAgent(id, type) {
   if (!a) return false;
   send(a.ws, { type });
   return true;
+}
+
+/** Agent version reported by an online agent ('' if offline or not reported). */
+export const agentVersionOf = (id) => agents.get(id)?.version || '';
+
+/** Snapshots, machine info and auto-update arrived in agent 0.2.0. */
+export function agentTooOld(version) {
+  const [a, b] = String(version || '0').split('.').map((n) => parseInt(n, 10) || 0);
+  return a === 0 && b < 2;
 }
 
 /** Technicians currently viewing a machine. */

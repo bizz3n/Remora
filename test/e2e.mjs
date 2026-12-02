@@ -314,6 +314,15 @@ try {
     setTimeout(() => { ws.close(); resolve(!offered); }, 1500);
   });
   ok(current, 'an agent already on the current build is not offered an update');
+  // An agent from before snapshots (0.1.x): the dashboard says to reinstall instead of waiting forever.
+  const oldWs = new WebSocket(`${BASE.replace('http', 'ws')}/ws/agent`);
+  await new Promise((r) => { oldWs.on('open', () => oldWs.send(JSON.stringify({ type: 'hello', mode: 'unattended', id: mcfg.id, key: mcfg.key,
+    hostname: 'old-agent', os: 'Windows', user: 'test', version: '0.1.0' }))); oldWs.on('message', r); });
+  const oldDetails = await (await page.request.get(`${BASE}/api/machines/${mcfg.id}`)).json();
+  const oldRefresh = await page.request.post(`${BASE}/api/machines/${mcfg.id}/refresh`, { data: { what: 'snapshot' } });
+  ok(oldDetails.agentOutdated === true && oldRefresh.status() === 409 && (await oldRefresh.json()).error.includes('older agent'),
+    'an old agent is flagged and "Refresh snapshot" explains it needs a reinstall');
+  oldWs.close();
 
   step('Audit log');
   await page.click('[data-tab=audit]');

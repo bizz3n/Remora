@@ -7,7 +7,7 @@ import QRCode from 'qrcode';
 import { db, now } from './db.js';
 import * as A from './auth.js';
 import { audit, listAudit } from './audit.js';
-import { createRelay, isOnline, kickAgent, askAgent, viewersOf } from './relay.js';
+import { createRelay, isOnline, kickAgent, askAgent, viewersOf, agentVersionOf, agentTooOld } from './relay.js';
 import { getDetails, setLabels, snapshotFile, deleteSnapshot } from './details.js';
 import { AGENT_DIR, TARGETS, agentFile, buildInfo } from './agentbuilds.js';
 
@@ -208,6 +208,7 @@ route('GET', '/api/machines/:id', async (req, res, p) => {
     site: d?.site || '', department: d?.department || '', deviceType: d?.device_type || '',
     info, infoAt: d?.info_at || null, idleSec: d?.idle_sec ?? null, presenceAt: d?.presence_at || null,
     snapAt: d?.snap_taken_at || null, snapCheckedAt: d?.snap_at || null,
+    agentVersion: agentVersionOf(m.id), agentOutdated: agentTooOld(agentVersionOf(m.id)) && isOnline(m.id),
     connected: viewersOf(m.id), lastConnected: last ? { at: last.ts, by: last.username } : null,
   });
 });
@@ -225,6 +226,8 @@ route('POST', '/api/machines/:id/refresh', async (req, res, p) => {
   const m = db.prepare("SELECT * FROM machines WHERE id=? AND kind='unattended'").get(p.id);
   if (!m) throw new HttpError(404, 'Not found');
   if (!['snapshot', 'info'].includes(what)) bad('Unknown refresh');
+  const v = agentVersionOf(m.id);
+  if (v && agentTooOld(v)) throw new HttpError(409, `${m.name} has an older agent (${v}) without snapshots. Download a new installer and run it on that computer once; after that it updates itself.`);
   if (!askAgent(m.id, what === 'snapshot' ? 'snapshot' : 'sysinfo-refresh')) throw new HttpError(409, `${m.name} is offline.`);
   if (what === 'snapshot') audit(s, 'machine.snapshot_requested', { target: m.id, ip: clientIp(req) });
   json(res, 200, { ok: true });

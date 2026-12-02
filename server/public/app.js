@@ -213,7 +213,9 @@ function renderMachine(d) {
   const img = $('#md-snap'), src = d.snapAt ? `/api/machines/${encodeURIComponent(d.id)}/snapshot?t=${d.snapAt}` : '';
   img.classList.toggle('hidden', !src); $('#md-nosnap').classList.toggle('hidden', !!src);
   if (src && img.getAttribute('src') !== src) img.src = src;
-  $('#md-snap-age').textContent = d.snapAt
+  $('#md-outdated').classList.toggle('hidden', !d.agentOutdated);
+  $('#md-outdated-v').textContent = d.agentVersion || 'unknown';
+  $('#md-snap-age').textContent = d.agentOutdated && !d.snapAt ? 'This agent is too old to send snapshots' : d.snapAt
     ? `Taken ${ago(d.snapAt)}${d.snapCheckedAt && d.snapCheckedAt - d.snapAt > 60000 ? `, still the same ${ago(d.snapCheckedAt)}` : ''}`
     : (d.online ? 'Waiting for the first snapshot' : 'Snapshots arrive while the computer is online');
   $('#md-info-age').textContent = d.infoAt ? `Details updated ${ago(d.infoAt)} (${fmtTime(d.infoAt)})` : 'No details reported yet.';
@@ -243,7 +245,7 @@ function renderMachine(d) {
       ['Manufacturer & model', [i.manufacturer, i.model].filter(Boolean).join(' ')],
       ['Product / serial', [i.product, i.serial].filter(Boolean).join(' / ')]]],
     ['Network', [['Public address', d.publicIP], ['Private address', i.privateIP], ['MAC address', i.mac]]],
-    ['Other', [['Agent version', i.agentVersion], ['Time zone', i.timeZone], ['Uptime', dur(i.uptimeSec)],
+    ['Other', [['Agent version', i.agentVersion || d.agentVersion], ['Time zone', i.timeZone], ['Uptime', dur(i.uptimeSec)],
       ['Added', d.created ? fmtTime(d.created) : ''], ['Computer ID', d.id]]],
   ];
   $('#md-cards').innerHTML = cards.map(([t, rows]) => `<section class="card"><h3>${esc(t)}</h3>${kv(rows)}</section>`).join('');
