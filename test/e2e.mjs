@@ -281,6 +281,84 @@ try {
   ok((await page.textContent('#md-cards')).includes('Desktop'), 'site and device type can be edited');
   await page.screenshot({ path: `${SHOTS}/12-computer-details.png`, fullPage: true });
 
+  step('Per-user access: a technician limited to one group, another to nothing');
+  const machineId = JSON.parse(fs.readFileSync('/etc/remora/agent.json', 'utf8')).id;
+  await page.click('[data-tab=users]');
+  await page.fill('#f-user [name=username]', 'tech-acme');
+  await page.fill('#f-user [name=password]', 'acme-password-1');
+  await page.selectOption('#f-user [name=accessMode]', 'some');
+  await page.click('#f-user button.primary');
+  await page.waitForSelector('#dlg[open] .acc-list');
+  await page.check('#dlg input[name=group][value="Acme Corp"]');
+  await page.screenshot({ path: `${SHOTS}/13-user-access.png` });
+  await page.click('#dlg button[value=ok]');
+  await page.waitForSelector('#u-rows tr:has-text("tech-acme")');
+  ok((await page.textContent('#u-rows tr:has-text("tech-acme")')).includes('Group "Acme Corp"'), 'admin creates a user limited to the Acme Corp group');
+  await page.fill('#f-user [name=username]', 'tech-other');
+  await page.fill('#f-user [name=password]', 'other-password-1');
+  await page.selectOption('#f-user [name=accessMode]', 'some');
+  await page.click('#f-user button.primary');
+  await page.waitForSelector('#dlg[open] .acc-list');
+  await page.click('#dlg button[value=ok]'); // nothing ticked
+  await page.waitForSelector('#u-rows tr:has-text("tech-other")');
+  ok((await page.textContent('#u-rows tr:has-text("tech-other")')).includes('No computers'), 'a user can be given no computers at all');
+  await page.screenshot({ path: `${SHOTS}/14-users.png` });
+
+  async function signInAs(username, password) {
+    const c = await browser.newContext({ viewport: { width: 1360, height: 860 } });
+    const p = await c.newPage();
+    p.on('pageerror', (e) => console.log('  page error:', e.message));
+    await p.goto(BASE);
+    await p.fill('#f-login [name=username]', username);
+    await p.fill('#f-login [name=password]', password);
+    await p.click('#f-login button.primary');
+    await p.waitForSelector('#mfa-secret:not(:empty)');
+    const sec = (await p.textContent('#mfa-secret')).replace(/\s/g, '');
+    await p.fill('#f-mfa-setup [name=code]', totpAt(sec, Math.floor(Date.now() / 30000)));
+    await p.click('#f-mfa-setup button.primary');
+    await p.waitForSelector('#v-app:not(.hidden)');
+    return p;
+  }
+  const wsOpens = (p) => p.evaluate((id) => new Promise((resolve) => {
+    const ws = new WebSocket(`${location.origin.replace('http', 'ws')}/ws/view?machine=${encodeURIComponent(id)}`);
+    ws.onopen = () => { ws.close(); resolve(true); };
+    ws.onerror = () => resolve(false);
+  }), machineId);
+
+  const acme = await signInAs('tech-acme', 'acme-password-1');
+  await acme.waitForSelector('#m-rows tr');
+  const acmeRows = await acme.$$eval('#m-rows tr', (rs) => rs.map((r) => r.textContent));
+  ok(acmeRows.length === 1 && acmeRows[0].includes('Acme Corp'), 'limited user sees only the computer in their group (not other technicians\' support sessions)');
+  ok((await acme.request.get(`${BASE}/api/machines/${machineId}`)).status() === 200 && await wsOpens(acme), 'limited user can open details and connect to it');
+  ok(!(await acme.isVisible('[data-tab=users]')), 'limited user has no admin tabs');
+
+  const other = await signInAs('tech-other', 'other-password-1');
+  await other.waitForSelector('#m-empty:not(.hidden), #m-rows tr', { timeout: 5000 }).catch(() => {});
+  ok((await other.$$('#m-rows tr')).length === 0, 'user with no access sees no computers');
+  const blocked = await Promise.all([
+    other.request.get(`${BASE}/api/machines/${machineId}`),
+    other.request.get(`${BASE}/api/machines/${machineId}/snapshot`),
+    other.request.post(`${BASE}/api/machines/${machineId}/refresh`, { data: { what: 'snapshot' } }),
+    other.request.patch(`${BASE}/api/machines/${machineId}`, { data: { name: 'hijacked' } }),
+  ]);
+  ok(blocked.every((r) => r.status() === 404), 'details, snapshot, refresh and edit are refused (404) for a computer outside their access');
+  ok(!(await wsOpens(other)), 'live view / control / file transfer connection is refused');
+  ok((await other.request.get(`${BASE}/api/sessions`).then((r) => r.json())).length === 0, 'support codes made by others are hidden');
+  ok((await other.request.get(`${BASE}/api/audit`)).status() === 403, 'audit log stays admin-only');
+
+  // Taking access away ends a live session right away.
+  await acme.click('#m-rows button[data-act=connect]');
+  await waitFor(() => acme.evaluate(() => document.querySelector('#vw-canvas').width > 100), 'limited user live view');
+  const acmeUser = (await page.request.get(`${BASE}/api/users`).then((r) => r.json())).find((u) => u.username === 'tech-acme');
+  await page.request.patch(`${BASE}/api/users/${acmeUser.id}`, { data: { access: { all: false, groups: [], machines: [] } } });
+  await waitFor(async () => (await acme.textContent('#vw-status')) === 'Disconnected', 'live view closed after access removed', 8000);
+  ok(true, 'removing access closes the technician\'s live session');
+  // A single computer can be granted on its own.
+  await page.request.patch(`${BASE}/api/users/${acmeUser.id}`, { data: { access: { all: false, groups: [], machines: [machineId] } } });
+  ok((await acme.request.get(`${BASE}/api/machines`).then((r) => r.json())).map((m) => m.id).join() === machineId, 'a single computer can be granted on its own');
+  await acme.context().close();
+  await other.context().close();
+
   step('Auto-update: server offers its build and serves it only with a machine key');
   const mcfg = JSON.parse(fs.readFileSync('/etc/remora/agent.json', 'utf8'));
   const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
@@ -314,13 +392,22 @@ try {
     setTimeout(() => { ws.close(); resolve(!offered); }, 1500);
   });
   ok(current, 'an agent already on the current build is not offered an update');
+  // An agent from before snapshots (0.1.x): the dashboard says to reinstall instead of waiting forever.
+  const oldWs = new WebSocket(`${BASE.replace('http', 'ws')}/ws/agent`);
+  await new Promise((r) => { oldWs.on('open', () => oldWs.send(JSON.stringify({ type: 'hello', mode: 'unattended', id: mcfg.id, key: mcfg.key,
+    hostname: 'old-agent', os: 'Windows', user: 'test', version: '0.1.0' }))); oldWs.on('message', r); });
+  const oldDetails = await (await page.request.get(`${BASE}/api/machines/${mcfg.id}`)).json();
+  const oldRefresh = await page.request.post(`${BASE}/api/machines/${mcfg.id}/refresh`, { data: { what: 'snapshot' } });
+  ok(oldDetails.agentOutdated === true && oldRefresh.status() === 409 && (await oldRefresh.json()).error.includes('older agent'),
+    'an old agent is flagged and "Refresh snapshot" explains it needs a reinstall');
+  oldWs.close();
 
   step('Audit log');
   await page.click('[data-tab=audit]');
   await page.waitForSelector('#a-rows tr');
   await page.screenshot({ path: `${SHOTS}/10-audit.png` });
   const actions = await page.$$eval('#a-rows code', (els) => els.map((e) => e.textContent));
-  for (const a of ['file.uploaded', 'file.downloaded', 'mfa.enrolled', 'installer.created', 'agent.enrolled', 'session.view_start', 'session.control_on', 'session.consent_denied', 'session.consent_granted', 'join.rejected', 'agent.update_offered', 'agent.update_failed', 'machine.snapshot_requested'])
+  for (const a of ['file.uploaded', 'file.downloaded', 'mfa.enrolled', 'installer.created', 'agent.enrolled', 'session.view_start', 'session.control_on', 'session.consent_denied', 'session.consent_granted', 'join.rejected', 'agent.update_offered', 'agent.update_failed', 'machine.snapshot_requested', 'user.access_changed', 'session.access_denied'])
     ok(actions.includes(a), `audit has ${a}`);
 
   console.log(`\nALL PASSED. Screenshots in ${SHOTS}`);

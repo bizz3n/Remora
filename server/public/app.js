@@ -26,14 +26,16 @@ async function api(method, url, body) {
 }
 
 // ---------- tiny dialog helper ----------
-function dialog({ title, html = '', fields = [], ok = 'OK', danger = false }) {
+function dialog({ title, html = '', fields = [], ok = 'OK', danger = false, raw = false, wide = false, onOpen }) {
   const dlg = $('#dlg'), form = $('#dlg-form');
   form.innerHTML = `<h2>${esc(title)}</h2>${html}${fields.map((f) =>
     `<label>${esc(f.label)}<input name="${f.name}" type="${f.type || 'text'}" value="${esc(f.value || '')}" ${f.required ? 'required' : ''} ${f.minlength ? `minlength="${f.minlength}"` : ''}></label>`).join('')}
     <div class="row end"><button value="cancel" formnovalidate class="ghost">Cancel</button><button value="ok" class="${danger ? 'danger' : 'primary'}">${esc(ok)}</button></div>`;
+  dlg.classList.toggle('wide', wide);
   dlg.showModal();
+  onOpen?.(form);
   return new Promise((resolve) => {
-    dlg.onclose = () => resolve(dlg.returnValue === 'ok' ? Object.fromEntries(new FormData(form)) : null);
+    dlg.onclose = () => resolve(dlg.returnValue === 'ok' ? (raw ? new FormData(form) : Object.fromEntries(new FormData(form))) : null);
   });
 }
 function toast(msg, isErr = false) {
@@ -213,7 +215,9 @@ function renderMachine(d) {
   const img = $('#md-snap'), src = d.snapAt ? `/api/machines/${encodeURIComponent(d.id)}/snapshot?t=${d.snapAt}` : '';
   img.classList.toggle('hidden', !src); $('#md-nosnap').classList.toggle('hidden', !!src);
   if (src && img.getAttribute('src') !== src) img.src = src;
-  $('#md-snap-age').textContent = d.snapAt
+  $('#md-outdated').classList.toggle('hidden', !d.agentOutdated);
+  $('#md-outdated-v').textContent = d.agentVersion || 'unknown';
+  $('#md-snap-age').textContent = d.agentOutdated && !d.snapAt ? 'This agent is too old to send snapshots' : d.snapAt
     ? `Taken ${ago(d.snapAt)}${d.snapCheckedAt && d.snapCheckedAt - d.snapAt > 60000 ? `, still the same ${ago(d.snapCheckedAt)}` : ''}`
     : (d.online ? 'Waiting for the first snapshot' : 'Snapshots arrive while the computer is online');
   $('#md-info-age').textContent = d.infoAt ? `Details updated ${ago(d.infoAt)} (${fmtTime(d.infoAt)})` : 'No details reported yet.';
@@ -243,7 +247,7 @@ function renderMachine(d) {
       ['Manufacturer & model', [i.manufacturer, i.model].filter(Boolean).join(' ')],
       ['Product / serial', [i.product, i.serial].filter(Boolean).join(' / ')]]],
     ['Network', [['Public address', d.publicIP], ['Private address', i.privateIP], ['MAC address', i.mac]]],
-    ['Other', [['Agent version', i.agentVersion], ['Time zone', i.timeZone], ['Uptime', dur(i.uptimeSec)],
+    ['Other', [['Agent version', i.agentVersion || d.agentVersion], ['Time zone', i.timeZone], ['Uptime', dur(i.uptimeSec)],
       ['Added', d.created ? fmtTime(d.created) : ''], ['Computer ID', d.id]]],
   ];
   $('#md-cards').innerHTML = cards.map(([t, rows]) => `<section class="card"><h3>${esc(t)}</h3>${kv(rows)}</section>`).join('');
@@ -330,13 +334,64 @@ async function loadUsers() {
     <td><select data-act="role" ${u.id === me.id ? 'disabled' : ''}><option value="technician" ${u.role === 'technician' ? 'selected' : ''}>Technician</option><option value="admin" ${u.role === 'admin' ? 'selected' : ''}>Admin</option></select></td>
     <td>${u.totpEnabled ? '<span class="pill green">On</span>' : '<span class="pill amber">Not set up</span>'}</td>
     <td>${u.disabled ? '<span class="pill red">Disabled</span>' : 'Active'}</td>
+    <td>${u.role === 'admin' ? '<span class="muted">All (admin)</span>' : `${esc(accessSummary(u.access))} <button class="link" data-act="access">Change</button>`}</td>
     <td class="actions">${u.id === me.id ? '<span class="muted small">you</span>' : `
       <button class="ghost" data-act="pw">Reset password</button>
       <button class="ghost" data-act="mfa">Reset 2FA</button>
       <button class="ghost" data-act="toggle">${u.disabled ? 'Enable' : 'Disable'}</button>
       <button class="ghost danger-text" data-act="del">Delete</button>`}</td></tr>`).join('');
 }
-formHandler($('#f-user'), async (d, f) => { await api('POST', '/api/users', d); f.reset(); toast('User added. They set up 2FA at first sign in.'); loadUsers(); });
+formHandler($('#f-user'), async (d, f) => {
+  const limited = d.role !== 'admin' && d.accessMode === 'some';
+  let access;
+  if (limited) { access = await chooseAccess(d.username, { all: false, groups: [], machines: [] }); if (!access) return; }
+  await api('POST', '/api/users', { username: d.username, password: d.password, role: d.role, access });
+  f.reset(); toast('User added. They set up 2FA at first sign in.'); loadUsers();
+});
+function accessSummary(a) {
+  if (!a || a.all) return 'All computers';
+  const parts = [];
+  if (a.groups.length) parts.push(a.groups.length === 1 ? `Group "${a.groups[0]}"` : `${a.groups.length} groups`);
+  if (a.machines.length) parts.push(`${a.machines.length} computer${a.machines.length > 1 ? 's' : ''}`);
+  return parts.join(' + ') || 'No computers';
+}
+// Pick "all computers" or any mix of groups and single computers. Resolves to an access object or null.
+async function chooseAccess(username, cur) {
+  const list = (await api('GET', '/api/machines')).filter((m) => m.kind === 'unattended');
+  const groups = [...new Set([...list.map((m) => m.group).filter(Boolean), ...cur.groups])].sort((a, b) => a.localeCompare(b));
+  const known = new Set(list.map((m) => m.id));
+  const gone = cur.machines.filter((id) => !known.has(id)); // removed computers stay listed until unticked
+  const chk = (name, value, label, on, extra = '') =>
+    `<label class="chk"><input type="checkbox" name="${name}" value="${esc(value)}" ${on ? 'checked' : ''}> ${label}${extra}</label>`;
+  const html = `
+    <p class="muted small">Admins always see every computer. Changes apply right away, and any live session ${esc(username)} loses access to is closed.</p>
+    <div class="acc-mode">
+      <label class="chk"><input type="radio" name="mode" value="all" ${cur.all ? 'checked' : ''}> All computers</label>
+      <label class="chk"><input type="radio" name="mode" value="some" ${cur.all ? '' : 'checked'}> Only the groups and computers ticked below</label>
+    </div>
+    <fieldset class="acc-pick"><legend>Groups <span class="muted small">(includes computers added to the group later)</span></legend>
+      <div class="acc-list">${groups.map((g) => chk('group', g, esc(g), cur.groups.includes(g), ` <span class="muted small">${list.filter((m) => m.group === g).length}</span>`)).join('')
+        || '<p class="muted small">No groups yet.</p>'}</div>
+    </fieldset>
+    <fieldset class="acc-pick"><legend>Single computers</legend>
+      <input type="search" class="acc-filter" placeholder="Filter computers">
+      <div class="acc-list" data-machines>${list.map((m) => chk('machine', m.id, `${esc(m.name)} <span class="muted small">${esc(m.group || 'no group')}</span>`, cur.machines.includes(m.id))).join('')}
+        ${gone.map((id) => chk('machine', id, `<span class="muted">${esc(id)} (removed)</span>`, true)).join('')}
+        ${list.length || gone.length ? '' : '<p class="muted small">No computers yet.</p>'}</div>
+    </fieldset>`;
+  const fd = await dialog({ title: `Computers ${username} can reach`, html, ok: 'Save', raw: true, wide: true, onOpen: (form) => {
+    const sync = () => { const all = form.querySelector('input[name=mode]:checked')?.value === 'all';
+      form.querySelectorAll('.acc-pick').forEach((f) => { f.disabled = all; }); };
+    form.querySelectorAll('input[name=mode]').forEach((r) => r.addEventListener('change', sync));
+    form.querySelector('.acc-filter').addEventListener('input', (e) => {
+      const q = e.target.value.toLowerCase();
+      form.querySelectorAll('[data-machines] label').forEach((l) => l.classList.toggle('hidden', !l.textContent.toLowerCase().includes(q)));
+    });
+    sync();
+  } });
+  if (!fd) return null;
+  return { all: fd.get('mode') === 'all', groups: fd.getAll('group'), machines: fd.getAll('machine') };
+}
 $('#u-rows').addEventListener('change', guard(async (e) => {
   if (e.target.dataset.act === 'role') { await api('PATCH', `/api/users/${e.target.closest('tr').dataset.id}`, { role: e.target.value }); loadUsers(); }
 }));
@@ -350,6 +405,10 @@ $('#u-rows').addEventListener('click', guard(async (e) => {
   if (act === 'mfa' && await dialog({ title: `Reset 2FA for ${u.username}?`, html: '<p>They will be signed out and must set up 2FA again at next sign in.</p>', ok: 'Reset 2FA', danger: true }))
     await api('PATCH', `/api/users/${u.id}`, { resetMfa: true });
   if (act === 'toggle') await api('PATCH', `/api/users/${u.id}`, { disabled: !u.disabled });
+  if (act === 'access') {
+    const access = await chooseAccess(u.username, u.access);
+    if (access) { await api('PATCH', `/api/users/${u.id}`, { access }); toast(`Access updated for ${u.username}`); }
+  }
   if (act === 'del' && await dialog({ title: `Delete ${u.username}?`, ok: 'Delete', danger: true })) await api('DELETE', `/api/users/${u.id}`);
   loadUsers();
 }));

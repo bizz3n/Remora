@@ -88,6 +88,11 @@
             <button class="primary" id="md-connect">Connect</button>
           </div>
         </div>
+        <div class="card notice hidden" id="md-outdated">
+          <b>This computer runs an older Remora agent (<span id="md-outdated-v"></span>).</b>
+          It can be controlled, but it doesn't send snapshots or details and can't update itself.
+          Create an installer on the <b>Installers</b> tab and run it on this computer once. After that, new versions install automatically.
+        </div>
         <div class="md-grid">
           <figure class="card md-shot">
             <div class="md-shot-box"><img id="md-snap" alt="Desktop snapshot"><p class="muted hidden" id="md-nosnap">No snapshot yet.</p></div>
@@ -130,9 +135,10 @@
           <label>Username<input name="username" required></label>
           <label>Temporary password<input name="password" type="password" minlength="10" required></label>
           <label>Role<select name="role"><option value="technician">Technician</option><option value="admin">Admin</option></select></label>
+          <label>Computers<select name="accessMode"><option value="all">All computers</option><option value="some">Choose groups or computers…</option></select></label>
           <button class="primary">Add user</button>
         </form>
-        <table class="grid"><thead><tr><th>Username</th><th>Role</th><th>2FA</th><th>Status</th><th></th></tr></thead><tbody id="u-rows"></tbody></table>
+        <table class="grid"><thead><tr><th>Username</th><th>Role</th><th>2FA</th><th>Status</th><th>Computers</th><th></th></tr></thead><tbody id="u-rows"></tbody></table>
       </div>
 
       <div id="t-audit" class="tab hidden">

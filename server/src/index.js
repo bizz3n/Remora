@@ -7,8 +7,9 @@ import QRCode from 'qrcode';
 import { db, now } from './db.js';
 import * as A from './auth.js';
 import { audit, listAudit } from './audit.js';
-import { createRelay, isOnline, kickAgent, askAgent, viewersOf } from './relay.js';
+import { createRelay, isOnline, kickAgent, askAgent, viewersOf, agentVersionOf, agentTooOld, dropViewers } from './relay.js';
 import { getDetails, setLabels, snapshotFile, deleteSnapshot } from './details.js';
+import { accessOf, setAccess, canAccess, canAccessId, hasFullAccess } from './access.js';
 import { AGENT_DIR, TARGETS, agentFile, buildInfo } from './agentbuilds.js';
 
 const PORT = Number(process.env.PORT || 8080);
@@ -57,7 +58,14 @@ function requireUser(req, { admin = false } = {}) {
   if (admin && s.role !== 'admin') throw new HttpError(403, 'Admins only');
   return s;
 }
-const userOut = (u) => ({ id: u.id, username: u.username, role: u.role, totpEnabled: !!u.totp_enabled, disabled: !!u.disabled, createdAt: u.created_at });
+const userOut = (u) => ({ id: u.id, username: u.username, role: u.role, totpEnabled: !!u.totp_enabled, disabled: !!u.disabled, createdAt: u.created_at,
+  access: accessOf(u.id) });
+/** The machine row, if this user may reach it; 404 otherwise (so restricted users can't probe ids). */
+function requireMachine(s, id) {
+  const m = db.prepare('SELECT * FROM machines WHERE id=?').get(String(id));
+  if (!m || !canAccess(s, m)) throw new HttpError(404, 'Not found');
+  return m;
+}
 
 // ---------- agent binaries ----------
 const MAGIC = Buffer.from('RMCFG001');
@@ -174,11 +182,13 @@ route('POST', '/api/me/password', async (req, res) => {
 
 // ----- machines -----
 route('GET', '/api/machines', async (req, res) => {
-  requireUser(req);
+  const s = requireUser(req);
+  const acc = accessOf(s.id);
   const rows = db.prepare(`SELECT m.*, s.code, s.label, d.snap_taken_at, d.idle_sec, d.presence_at FROM machines m
     LEFT JOIN support_sessions s ON s.machine_id = m.id LEFT JOIN machine_details d ON d.machine_id = m.id
     ORDER BY m.kind DESC, m.group_name, m.name COLLATE NOCASE`).all();
   json(res, 200, rows
+    .filter((m) => canAccess(s, m, acc))
     .map((m) => ({ id: m.id, name: m.name, hostname: m.hostname, os: m.os, user: m.username, kind: m.kind, group: m.group_name,
       lastSeen: m.last_seen, ip: m.last_ip, online: isOnline(m.id), code: m.code, snapAt: m.snap_taken_at || null }))
     .filter((m) => m.kind === 'unattended' || m.online));
@@ -186,8 +196,9 @@ route('GET', '/api/machines', async (req, res) => {
 route('PATCH', '/api/machines/:id', async (req, res, p) => {
   const s = requireUser(req);
   const { name, group, site, department, deviceType } = await readJson(req);
-  const m = db.prepare('SELECT * FROM machines WHERE id=?').get(p.id);
-  if (!m) throw new HttpError(404, 'Not found');
+  const m = requireMachine(s, p.id);
+  if (group !== undefined && String(group) !== m.group_name && !hasFullAccess(s))
+    throw new HttpError(403, 'Only admins and users with access to all computers can move a computer to another group.');
   db.prepare('UPDATE machines SET name=?, group_name=? WHERE id=?')
     .run(String(name ?? m.name).slice(0, 100) || m.name, String(group ?? m.group_name).slice(0, 100), m.id);
   if (m.kind === 'unattended' && [site, department, deviceType].some((v) => v !== undefined)) setLabels(m.id, { site, department, deviceType });
@@ -196,9 +207,8 @@ route('PATCH', '/api/machines/:id', async (req, res, p) => {
 });
 // Details page: what the agent reported, the snapshot, and who has connected.
 route('GET', '/api/machines/:id', async (req, res, p) => {
-  requireUser(req);
-  const m = db.prepare('SELECT * FROM machines WHERE id=?').get(p.id);
-  if (!m) throw new HttpError(404, 'Not found');
+  const s = requireUser(req);
+  const m = requireMachine(s, p.id);
   const d = getDetails(m.id);
   const last = db.prepare(`SELECT ts, username FROM audit WHERE action='session.view_start' AND target=? ORDER BY ts DESC LIMIT 1`).get(m.id);
   let info = null; try { info = d?.info ? JSON.parse(d.info) : null; } catch {}
@@ -208,13 +218,15 @@ route('GET', '/api/machines/:id', async (req, res, p) => {
     site: d?.site || '', department: d?.department || '', deviceType: d?.device_type || '',
     info, infoAt: d?.info_at || null, idleSec: d?.idle_sec ?? null, presenceAt: d?.presence_at || null,
     snapAt: d?.snap_taken_at || null, snapCheckedAt: d?.snap_at || null,
+    agentVersion: agentVersionOf(m.id), agentOutdated: agentTooOld(agentVersionOf(m.id)) && isOnline(m.id),
     connected: viewersOf(m.id), lastConnected: last ? { at: last.ts, by: last.username } : null,
   });
 });
 route('GET', '/api/machines/:id/snapshot', async (req, res, p) => {
-  requireUser(req);
-  const file = snapshotFile(p.id);
-  if (!db.prepare('SELECT 1 FROM machines WHERE id=?').get(p.id) || !fs.existsSync(file)) throw new HttpError(404, 'No snapshot yet');
+  const s = requireUser(req);
+  const m = requireMachine(s, p.id);
+  const file = snapshotFile(m.id);
+  if (!fs.existsSync(file)) throw new HttpError(404, 'No snapshot yet');
   // The URL carries the snapshot time (?t=), so the browser may keep it.
   res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'private, max-age=86400' });
   fs.createReadStream(file).pipe(res);
@@ -222,9 +234,11 @@ route('GET', '/api/machines/:id/snapshot', async (req, res, p) => {
 route('POST', '/api/machines/:id/refresh', async (req, res, p) => {
   const s = requireUser(req);
   const { what = 'snapshot' } = await readJson(req).catch(() => ({}));
-  const m = db.prepare("SELECT * FROM machines WHERE id=? AND kind='unattended'").get(p.id);
-  if (!m) throw new HttpError(404, 'Not found');
+  const m = requireMachine(s, p.id);
+  if (m.kind !== 'unattended') throw new HttpError(404, 'Not found');
   if (!['snapshot', 'info'].includes(what)) bad('Unknown refresh');
+  const v = agentVersionOf(m.id);
+  if (v && agentTooOld(v)) throw new HttpError(409, `${m.name} has an older agent (${v}) without snapshots. Download a new installer and run it on that computer once; after that it updates itself.`);
   if (!askAgent(m.id, what === 'snapshot' ? 'snapshot' : 'sysinfo-refresh')) throw new HttpError(409, `${m.name} is offline.`);
   if (what === 'snapshot') audit(s, 'machine.snapshot_requested', { target: m.id, ip: clientIp(req) });
   json(res, 200, { ok: true });
@@ -243,9 +257,11 @@ route('DELETE', '/api/machines/:id', async (req, res, p) => {
 
 // ----- attended support sessions -----
 route('GET', '/api/sessions', async (req, res) => {
-  requireUser(req);
+  const s = requireUser(req);
+  const all = hasFullAccess(s); // restricted users see only the codes they created
   json(res, 200, db.prepare(`SELECT s.code, s.label, s.status, s.expires_at AS expiresAt, s.created_at AS createdAt, s.machine_id AS machineId, u.username AS createdBy
-    FROM support_sessions s LEFT JOIN users u ON u.id = s.created_by WHERE s.status='waiting' AND s.expires_at > ? ORDER BY s.created_at DESC`).all(now()));
+    FROM support_sessions s LEFT JOIN users u ON u.id = s.created_by WHERE s.status='waiting' AND s.expires_at > ? AND (? OR s.created_by = ?)
+    ORDER BY s.created_at DESC`).all(now(), all ? 1 : 0, s.id));
 });
 route('POST', '/api/sessions', async (req, res) => {
   const s = requireUser(req);
@@ -258,7 +274,9 @@ route('POST', '/api/sessions', async (req, res) => {
 });
 route('DELETE', '/api/sessions/:code', async (req, res, p) => {
   const s = requireUser(req);
-  db.prepare("UPDATE support_sessions SET status='cancelled' WHERE code=? AND status='waiting'").run(p.code);
+  const own = hasFullAccess(s) ? '' : ' AND created_by = ?';
+  const r = db.prepare(`UPDATE support_sessions SET status='cancelled' WHERE code=? AND status='waiting'${own}`).run(...(own ? [p.code, s.id] : [p.code]));
+  if (!r.changes) throw new HttpError(404, 'Not found');
   audit(s, 'join.code_cancelled', { target: p.code, ip: clientIp(req) });
   json(res, 200, { ok: true });
 });
@@ -353,13 +371,14 @@ route('GET', '/api/users', async (req, res) => {
 });
 route('POST', '/api/users', async (req, res) => {
   const s = requireUser(req, { admin: true });
-  const { username, password, role } = await readJson(req);
+  const { username, password, role, access } = await readJson(req);
   if (!/^[A-Za-z0-9._@-]{2,64}$/.test(String(username || ''))) bad('Username may use letters, numbers and . _ @ - (2 to 64 characters).');
   if (!['admin', 'technician'].includes(role)) bad('Role must be admin or technician.');
   const err = A.validatePassword(password); if (err) bad(err);
   if (db.prepare('SELECT 1 FROM users WHERE username=?').get(username)) throw new HttpError(409, 'That username is taken.');
-  db.prepare('INSERT INTO users (username,pw_hash,role,created_at) VALUES (?,?,?,?)').run(username, A.hashPassword(password), role, now());
-  audit(s, 'user.created', { target: username, ip: clientIp(req), detail: { role } });
+  const r = db.prepare('INSERT INTO users (username,pw_hash,role,created_at) VALUES (?,?,?,?)').run(username, A.hashPassword(password), role, now());
+  if (access && role !== 'admin') setAccess(Number(r.lastInsertRowid), access);
+  audit(s, 'user.created', { target: username, ip: clientIp(req), detail: { role, access: role === 'admin' ? 'all' : access ?? 'all' } });
   json(res, 200, { ok: true });
 });
 route('PATCH', '/api/users/:id', async (req, res, p) => {
@@ -386,6 +405,12 @@ route('PATCH', '/api/users/:id', async (req, res, p) => {
     db.prepare('UPDATE users SET pw_hash=? WHERE id=?').run(A.hashPassword(body.password), u.id);
     if (!self) A.destroyUserSessions(u.id);
     audit(s, 'user.password_reset', { target: u.username, ip });
+  }
+  if (body.access !== undefined) {
+    setAccess(u.id, body.access || {});
+    const acc = accessOf(u.id);
+    dropViewers(u.id, (machineId) => canAccessId({ id: u.id, role: u.role }, machineId)); // end live sessions they lost
+    audit(s, 'user.access_changed', { target: u.username, ip, detail: acc.all ? 'all computers' : { groups: acc.groups, machines: acc.machines } });
   }
   if (body.resetMfa) {
     db.prepare('UPDATE users SET totp_enabled=0, totp_secret=NULL, totp_last_step=0 WHERE id=?').run(u.id);
@@ -455,6 +480,7 @@ const server = TLS
 
 const handleUpgrade = createRelay({
   clientIp,
+  canView: (user, machineId) => canAccessId(user, machineId),
   authenticateUpgrade(req) {
     if (!originOk(req)) return null;
     const s = sessionFrom(req);
