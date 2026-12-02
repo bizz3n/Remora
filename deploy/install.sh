@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
-# Install or update HelmDesk on an Ubuntu 22.04+/Debian 12+ VPS.
+# Install or update Remora on an Ubuntu 22.04+/Debian 12+ VPS.
 #
 #   sudo ./deploy/install.sh support.example.com     # first install
 #   git pull && sudo ./deploy/install.sh             # update (domain is remembered)
 #
 # Installs Node.js 22, Go (to build the agents) and Caddy (automatic HTTPS), copies the app
-# to /opt/helmdesk, keeps data in /var/lib/helmdesk and runs it as the "helmdesk" service.
+# to /opt/remora, keeps data in /var/lib/remora and runs it as the "remora" service.
 set -euo pipefail
 
 GO_VERSION=1.26.0
-APP=/opt/helmdesk
-DATA=/var/lib/helmdesk
-ENVFILE=/etc/helmdesk/server.env
+APP=/opt/remora
+DATA=/var/lib/remora
+ENVFILE=/etc/remora/server.env
 SRC=$(cd "$(dirname "$0")/.." && pwd)
 
 die() { echo "error: $*" >&2; exit 1; }
@@ -51,13 +51,13 @@ if ! command -v caddy >/dev/null; then
 fi
 
 echo "==> App files"
-id helmdesk >/dev/null 2>&1 || useradd --system --home-dir "$DATA" --shell /usr/sbin/nologin helmdesk
-mkdir -p "$APP" "$DATA" /etc/helmdesk
+id remora >/dev/null 2>&1 || useradd --system --home-dir "$DATA" --shell /usr/sbin/nologin remora
+mkdir -p "$APP" "$DATA" /etc/remora
 rsync -a --delete --exclude node_modules --exclude data --exclude .git --exclude agent/dist "$SRC/" "$APP/"
 (cd "$APP/server" && npm ci --omit=dev --no-audit --no-fund --silent)
 echo "==> Building agents"
 PATH=/usr/local/go/bin:$PATH GOCACHE=/root/.cache/go-build bash "$APP/scripts/build-agents.sh" >/dev/null
-chown -R helmdesk:helmdesk "$DATA"
+chown -R remora:remora "$DATA"
 chmod 750 "$DATA"
 
 FIRST=0
@@ -77,16 +77,16 @@ ENV
 fi
 
 echo "==> Services"
-cp "$APP/deploy/helmdesk.service" /etc/systemd/system/helmdesk.service
+cp "$APP/deploy/remora.service" /etc/systemd/system/remora.service
 systemctl daemon-reload
-systemctl enable helmdesk >/dev/null 2>&1
-systemctl restart helmdesk
+systemctl enable remora >/dev/null 2>&1
+systemctl restart remora
 
 CADDYFILE=/etc/caddy/Caddyfile
-if ! grep -q "# helmdesk" "$CADDYFILE" 2>/dev/null; then
+if ! grep -q "# remora" "$CADDYFILE" 2>/dev/null; then
   [ -f "$CADDYFILE" ] && cp "$CADDYFILE" "$CADDYFILE.bak.$(date +%s)"
   cat > "$CADDYFILE" <<CADDY
-# helmdesk
+# remora
 $DOMAIN {
 	encode gzip
 	reverse_proxy 127.0.0.1:8080
@@ -100,14 +100,14 @@ if command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then
 fi
 
 for i in $(seq 1 20); do curl -fs http://127.0.0.1:8080/api/me >/dev/null && break; sleep 0.5; done
-curl -fs http://127.0.0.1:8080/api/me >/dev/null || die "server did not start: journalctl -u helmdesk"
+curl -fs http://127.0.0.1:8080/api/me >/dev/null || die "server did not start: journalctl -u remora"
 
 if [ "$FIRST" = 1 ]; then
   # The password only matters for creating the first account; don't keep it on disk.
   sed -i '/^ADMIN_PASSWORD=/d' "$ENVFILE"
   cat <<DONE
 
-HelmDesk is running at https://$DOMAIN
+Remora is running at https://$DOMAIN
 
   Username: admin
   Password: $ADMIN_PW      (shown once; you'll set up 2FA at first sign in)
@@ -117,5 +117,5 @@ server's IP address and ports 80 and 443 are open. Caddy gets the HTTPS certific
 automatically once DNS is right.
 DONE
 else
-  echo; echo "HelmDesk updated and restarted: https://$DOMAIN"
+  echo; echo "Remora updated and restarted: https://$DOMAIN"
 fi

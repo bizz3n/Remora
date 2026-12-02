@@ -1,12 +1,12 @@
-// HelmDesk agent: connects a computer to a HelmDesk server so technicians can view and
+// Remora agent: connects a computer to a Remora server so technicians can view and
 // control it from the browser.
 //
 // Usage:
 //
-//	helmdesk-agent install --server https://support.example.com --token <install token>
-//	helmdesk-agent run                  (used by the autostart entry after install)
-//	helmdesk-agent uninstall
-//	helmdesk-agent --server URL --code 123456   (one-time attended support session)
+//	remora-agent install --server https://support.example.com --token <install token>
+//	remora-agent run                  (used by the autostart entry after install)
+//	remora-agent uninstall
+//	remora-agent --server URL --code 123456   (one-time attended support session)
 //
 // On Windows the server appends {server, code | installToken} to the .exe, so a
 // double-click is enough.
@@ -87,7 +87,7 @@ func main() {
 	case cmd == "session": // Windows: helper launched by the service into the console session
 		runSessionHelper()
 	case cmd == "version":
-		fmt.Println("helmdesk-agent", version, runtime.GOOS, runtime.GOARCH)
+		fmt.Println("remora-agent", version, runtime.GOOS, runtime.GOARCH)
 	case cmd == "" && (*flagCode != "" || (emb != nil && emb.Code != "")):
 		code := *flagCode
 		if code == "" {
@@ -97,7 +97,7 @@ func main() {
 	case cmd == "":
 		if cfg, err := loadConfig(); err == nil && cfg.ID != "" {
 			if runtime.GOOS == "windows" { // the service runs the agent; don't start a second copy
-				showError("HelmDesk is installed and running as a Windows service. Nothing else to do.")
+				showError("Remora is installed and running as a Windows service. Nothing else to do.")
 				return
 			}
 			runUnattended()
@@ -136,7 +136,7 @@ func readEmbedded() *Embedded {
 		return nil
 	}
 	tail := make([]byte, 12)
-	if _, err := f.ReadAt(tail, st.Size()-12); err != nil || string(tail[4:]) != "HDCFG001" {
+	if _, err := f.ReadAt(tail, st.Size()-12); err != nil || string(tail[4:]) != "RMCFG001" {
 		return nil
 	}
 	n := int64(tail[0]) | int64(tail[1])<<8 | int64(tail[2])<<16 | int64(tail[3])<<24

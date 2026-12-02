@@ -1,6 +1,6 @@
-# HelmDesk: architecture proposal and MVP scope
+# Remora: architecture proposal and MVP scope
 
-HelmDesk is a working name for a self-hosted, browser-based remote support tool.
+Remora is a working name for a self-hosted, browser-based remote support tool.
 Technicians sign in to a web dashboard, see the computers they support, and view and
 control them from the browser. Clients can be helped two ways: **unattended** (an agent
 is installed and always reachable) and **attended** (the client joins with a one-time
@@ -9,9 +9,9 @@ code and must click "Allow" before anyone sees their screen).
 ## Components
 
 ```
- Technician browser                 HelmDesk server (Node.js)                 Client PC (Windows)
+ Technician browser                 Remora server (Node.js)                 Client PC (Windows)
  ┌──────────────────┐   HTTPS +    ┌──────────────────────────────┐   WSS    ┌───────────────────┐
- │ Dashboard (SPA)  │──WebSocket──▶│ Auth: password + TOTP 2FA,   │◀─────────│ helmdesk-agent.exe│
+ │ Dashboard (SPA)  │──WebSocket──▶│ Auth: password + TOTP 2FA,   │◀─────────│ remora-agent.exe│
  │ Viewer (canvas)  │◀─────────────│   roles, session cookies     │ outbound │  screen capture   │
  └──────────────────┘              │ Relay: frames ▶ viewers,     │  only    │  input injection  │
                                    │   input ▶ agent              │          │  consent prompt   │
@@ -36,8 +36,8 @@ code and must click "Allow" before anyone sees their screen).
 
 ## Windows agent: service + session helper
 
-On Windows the installer registers a LocalSystem service (`HelmDeskAgent`). A service has no
-screen, so it launches `helmdesk-agent.exe session` as SYSTEM inside the session that owns
+On Windows the installer registers a LocalSystem service (`RemoraAgent`). A service has no
+screen, so it launches `remora-agent.exe session` as SYSTEM inside the session that owns
 the physical console, and relaunches it whenever that changes (sign in, sign out, switch
 user) or the helper exits. Because the helper is SYSTEM, its capture and input thread can
 follow the input desktop onto the secure desktop, so technicians see and control the

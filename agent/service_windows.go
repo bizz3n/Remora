@@ -31,7 +31,7 @@ import (
 // The helper asks the service for things only a service may do (Ctrl+Alt+Del) by writing
 // lines to its stdout, which the service reads through a pipe.
 
-const serviceName = "HelmDeskAgent"
+const serviceName = "RemoraAgent"
 
 var (
 	wtsapi32         = windows.NewLazySystemDLL("wtsapi32.dll")
@@ -42,7 +42,7 @@ var (
 	inServiceHelper  bool // true in the "session" helper process
 )
 
-func dataDir() string { return filepath.Join(os.Getenv("ProgramData"), "HelmDesk") }
+func dataDir() string { return filepath.Join(os.Getenv("ProgramData"), "Remora") }
 
 func serviceLog() {
 	dir := filepath.Join(dataDir(), "logs")
@@ -154,7 +154,7 @@ func superviseHelper(stop <-chan struct{}) {
 	}
 }
 
-// launchHelper starts "helmdesk-agent.exe session" as SYSTEM inside the given session.
+// launchHelper starts "remora-agent.exe session" as SYSTEM inside the given session.
 func launchHelper(sid uint32) (*helperProc, error) {
 	var self windows.Token
 	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_ALL_ACCESS, &self); err != nil {
@@ -266,8 +266,8 @@ func installService(exe string) error {
 		time.Sleep(time.Second)
 	}
 	s, err := m.CreateService(serviceName, exe, mgr.Config{
-		DisplayName: "HelmDesk Agent",
-		Description: "Lets your support team view and control this computer through HelmDesk.",
+		DisplayName: "Remora Agent",
+		Description: "Lets your support team view and control this computer through Remora.",
 		StartType:   mgr.StartAutomatic,
 	}, "service")
 	if err != nil {

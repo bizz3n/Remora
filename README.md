@@ -1,4 +1,4 @@
-# HelmDesk
+# Remora
 
 Self-hosted, browser-based remote support. Technicians sign in (password + mandatory 2FA)
 and view and control Windows, macOS and Linux computers from the browser. Computers join
@@ -22,19 +22,19 @@ domain name, for example `support.example.com`.
 2. On the VPS:
 
    ```bash
-   git clone https://github.com/<you>/helmdesk.git && cd helmdesk
+   git clone https://github.com/bizz3n/helmdesk.git remora && cd remora
    sudo ./deploy/install.sh support.example.com
    ```
 
 The script installs Node.js 22, Go (to build the agents) and Caddy (automatic HTTPS
-certificates), copies the app to `/opt/helmdesk`, stores data in `/var/lib/helmdesk`, and
-runs it as the `helmdesk` systemd service on 127.0.0.1 behind Caddy. At the end it prints the
+certificates), copies the app to `/opt/remora`, stores data in `/var/lib/remora`, and
+runs it as the `remora` systemd service on 127.0.0.1 behind Caddy. At the end it prints the
 `admin` password once. Sign in at `https://support.example.com` and scan the 2FA QR code.
 
 - **Update:** `git pull && sudo ./deploy/install.sh`
-- **Logs:** `journalctl -u helmdesk -f`
-- **Settings:** `/etc/helmdesk/server.env`, then `sudo systemctl restart helmdesk`
-- **Back up:** `/var/lib/helmdesk` (the SQLite database)
+- **Logs:** `journalctl -u remora -f`
+- **Settings:** `/etc/remora/server.env`, then `sudo systemctl restart remora`
+- **Back up:** `/var/lib/remora` (the SQLite database)
 
 ## Run it by hand (development)
 
@@ -49,11 +49,11 @@ macOS agents must be built **on a Mac** (they use Apple's CoreGraphics through c
 
 ```bash
 cd agent
-CGO_ENABLED=1 GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o dist/helmdesk-agent-darwin-arm64 .
-CGO_ENABLED=1 GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o dist/helmdesk-agent-darwin-amd64 .
+CGO_ENABLED=1 GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o dist/remora-agent-darwin-arm64 .
+CGO_ENABLED=1 GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o dist/remora-agent-darwin-amd64 .
 ```
 
-Copy those two files into `/opt/helmdesk/agent/dist/` on the server to offer Mac downloads.
+Copy those two files into `/opt/remora/agent/dist/` on the server to offer Mac downloads.
 
 On first start the server prints a password for the user `admin` (or uses `ADMIN_PASSWORD`).
 
@@ -78,7 +78,7 @@ outside of local testing.
 **Unattended (always available):** Installers tab → choose a group, how many computers and
 how long the link is valid → Create installer.
 - Windows: download and run the .exe. It asks for admin rights once, installs to
-  `C:\Program Files\HelmDesk` and registers the **HelmDesk Agent** Windows service. The
+  `C:\Program Files\Remora` and registers the **Remora Agent** Windows service. The
   computer is then reachable whenever it's on, including at the sign-in and lock screen and
   during UAC prompts, and technicians can send Ctrl+Alt+Del.
 - macOS / Linux: paste the shown command into a terminal (it uses `sudo`). macOS then asks
@@ -91,7 +91,7 @@ app, then click **Allow** when it asks. Codes work once and expire after 30 minu
 ## Test
 
 ```bash
-cd agent && CGO_ENABLED=0 go build -o dist/helmdesk-agent-linux-amd64 .
+cd agent && CGO_ENABLED=0 go build -o dist/remora-agent-linux-amd64 .
 cd .. && sudo node test/e2e.mjs /tmp/shots   # needs Xvfb and Playwright with Chromium
 ```
 
