@@ -22,7 +22,7 @@ domain name, for example `support.example.com`.
 2. On the VPS:
 
    ```bash
-   git clone https://github.com/bizz3n/helmdesk.git remora && cd remora
+   git clone https://github.com/bizz3n/Remora.git remora && cd remora
    sudo ./deploy/install.sh support.example.com
    ```
 
