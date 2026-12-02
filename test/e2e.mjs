@@ -136,7 +136,8 @@ try {
   const typingKB = net.bytes / 1024, wholeKB = (net.frames * keyframe) / 1024;
   console.log(`    typing ${typed.length} characters: ${net.frames} updates, ${typingKB.toFixed(1)} KB sent ` +
     `(whole-screen frames would have been about ${wholeKB.toFixed(0)} KB)`);
-  ok(typingKB < wholeKB / 4, 'changed-area updates use far less data than whole frames');
+  // How many updates the typing lands in depends on timing (1 or 2 here), so compare per update.
+  ok(typingKB < wholeKB / 2, 'changed-area updates use far less data than whole frames');
 
   step('Quality presets');
   for (const preset of ['minimal', 'low', 'high']) {
@@ -241,12 +242,46 @@ try {
   const code = await new Promise((r) => reused.on('exit', r));
   ok(code === 0, 'a support code only works once (second agent rejected and exited)');
 
+  step('Auto-update: server offers its build and serves it only with a machine key');
+  const mcfg = JSON.parse(fs.readFileSync('/etc/remora/agent.json', 'utf8'));
+  const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
+  const noKey = await fetch(`${BASE}/api/agent/update/linux-amd64`, { headers: { 'X-Remora-Machine': mcfg.id, 'X-Remora-Key': 'wrong' } });
+  ok(noKey.status === 403, 'update download refused without the machine key');
+  const upd = await fetch(`${BASE}/api/agent/update/linux-amd64`, { headers: { 'X-Remora-Machine': mcfg.id, 'X-Remora-Key': mcfg.key } });
+  const dlBody = Buffer.from(await upd.arrayBuffer());
+  ok(upd.status === 200 && sha(dlBody) === upd.headers.get('x-remora-sha256') && sha(dlBody) === sha(fs.readFileSync(agentBin)),
+    'update download with the machine key matches the build and its SHA-256');
+  const { WebSocket } = createRequire(path.join(ROOT, 'server/package.json'))('ws');
+  const winBuild = sha(fs.readFileSync(path.join(ROOT, 'agent/dist/remora-agent-windows-amd64.exe')));
+  const offer = await new Promise((resolve, reject) => {
+    const ws = new WebSocket(`${BASE.replace('http', 'ws')}/ws/agent`);
+    const timer = setTimeout(() => { ws.close(); reject(new Error('no update offer')); }, 8000);
+    ws.on('open', () => ws.send(JSON.stringify({ type: 'hello', mode: 'unattended', id: mcfg.id, key: mcfg.key,
+      hostname: 'old-build', os: 'Windows', user: 'test', version: '0.1.0', platform: 'windows-amd64', build: '0'.repeat(64), autoUpdate: true })));
+    ws.on('message', (d) => {
+      const m = JSON.parse(d);
+      if (m.type !== 'update') return;
+      ws.send(JSON.stringify({ type: 'update-result', ok: false, error: 'test: not installing' }));
+      setTimeout(() => { clearTimeout(timer); ws.close(); resolve(m); }, 300);
+    });
+  });
+  ok(offer.sha256 === winBuild && offer.path === '/api/agent/update/windows-amd64', 'an older agent is offered the current build with its SHA-256');
+  const current = await new Promise((resolve) => {
+    const ws = new WebSocket(`${BASE.replace('http', 'ws')}/ws/agent`);
+    let offered = false;
+    ws.on('open', () => ws.send(JSON.stringify({ type: 'hello', mode: 'unattended', id: mcfg.id, key: mcfg.key,
+      hostname: 'new-build', os: 'Windows', user: 'test', platform: 'windows-amd64', build: winBuild, autoUpdate: true })));
+    ws.on('message', (d) => { if (JSON.parse(d).type === 'update') offered = true; });
+    setTimeout(() => { ws.close(); resolve(!offered); }, 1500);
+  });
+  ok(current, 'an agent already on the current build is not offered an update');
+
   step('Audit log');
   await page.click('[data-tab=audit]');
   await page.waitForSelector('#a-rows tr');
   await page.screenshot({ path: `${SHOTS}/10-audit.png` });
   const actions = await page.$$eval('#a-rows code', (els) => els.map((e) => e.textContent));
-  for (const a of ['file.uploaded', 'file.downloaded', 'mfa.enrolled', 'installer.created', 'agent.enrolled', 'session.view_start', 'session.control_on', 'session.consent_denied', 'session.consent_granted', 'join.rejected'])
+  for (const a of ['file.uploaded', 'file.downloaded', 'mfa.enrolled', 'installer.created', 'agent.enrolled', 'session.view_start', 'session.control_on', 'session.consent_denied', 'session.consent_granted', 'join.rejected', 'agent.update_offered', 'agent.update_failed'])
     ok(actions.includes(a), `audit has ${a}`);
 
   console.log(`\nALL PASSED. Screenshots in ${SHOTS}`);

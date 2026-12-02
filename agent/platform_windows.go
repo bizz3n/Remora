@@ -250,6 +250,7 @@ func install(server, token string) error {
 		return err
 	}
 	target := filepath.Join(dir, "remora-agent.exe")
+	cleanupUpdateFiles()
 	if err := copySelf(target); err != nil {
 		return fmt.Errorf("copy agent: %w", err)
 	}

@@ -256,6 +256,9 @@ func readHelperRequests(f *os.File) {
 		case "SAS":
 			r, _, err := pSendSAS.Call(0) // FALSE = called by a service
 			log.Printf("Ctrl+Alt+Del requested by technician (SendSAS: %v %v)", r, err)
+		case "UPDATED":
+			log.Println("helper installed a new build; restarting the service")
+			startServiceRestart()
 		case "UNINSTALL":
 			log.Println("uninstall requested by server")
 			go uninstall()

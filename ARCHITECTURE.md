@@ -53,6 +53,25 @@ asks the service manager whether the service is running. The tray holds no secre
 sends nothing anywhere. On Windows 11 it asks to be shown next to the clock the first time
 only, so a user who later hides it keeps that choice.
 
+## Agent auto-update
+
+The server hashes each agent build it has (SHA-256, re-hashed when the file changes). An
+installed agent that can update itself sends its platform and the SHA-256 of its own
+executable in its hello. If they differ, the server sends `{type:"update", sha256, size, path}`
+over that authenticated connection. The agent downloads `path` over HTTPS, sending its
+machine id and key, and refuses anything whose size or hash doesn't match. Installers are
+not code-signed, so this check is what ties the file to the server. Builds are
+reproducible (`-trimpath`, built without VCS stamps), so rebuilding unchanged agent
+sources doesn't trigger updates.
+
+On Windows the SYSTEM helper waits until no technician is connected, then renames
+`remora-agent.exe` to `.old.exe` and moves the verified download into its place. A running
+exe can be renamed but not overwritten. The helper then asks the service to restart. A
+detached `restart-service` process, running the new build, restarts the service, which
+brings up a new helper and tray icon. If the service doesn't stay running for 20 s, it
+restores `.old.exe`. A build that fails isn't retried for 6 hours. macOS and Linux agents
+run as the signed-in user from a root-owned folder, so they don't update themselves yet.
+
 ## Transport: why relay first, WebRTC later
 
 The MVP sends JPEG frames through the server over WebSockets, with one frame in flight
