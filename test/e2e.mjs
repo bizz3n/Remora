@@ -55,6 +55,12 @@ try {
   const ctx = await browser.newContext({ viewport: { width: 1360, height: 860 } });
   const page = await ctx.newPage();
   page.on('pageerror', (e) => console.log('  page error:', e.message));
+  // Count screen data received by the technician's browser.
+  const net = { bytes: 0, frames: 0, sizes: [] };
+  page.on('websocket', (ws) => ws.on('framereceived', (f) => {
+    if (typeof f.payload !== 'string') { net.bytes += f.payload.length; net.frames++; net.sizes.push(f.payload.length); }
+  }));
+  const resetNet = () => { net.bytes = 0; net.frames = 0; net.sizes = []; };
 
   step('Sign in and enroll 2FA');
   await page.goto(BASE);
@@ -92,11 +98,16 @@ try {
   await page.waitForSelector('#m-rows .dot.on');
   await page.screenshot({ path: `${SHOTS}/04-computers.png` });
   ok(true, 'machine shows online in Acme Corp');
+  resetNet();
   await page.click('#m-rows button[data-act=connect]');
   await waitFor(() => page.evaluate(() => document.querySelector('#vw-canvas').width > 100), 'first frame');
   await sleep(800);
   await page.screenshot({ path: `${SHOTS}/05-viewer.png` });
   ok(true, 'live screen received from real X11 capture');
+  const keyframe = net.sizes[0];
+  console.log(`    first full picture: ${(keyframe / 1024).toFixed(1)} KB (1280x800, balanced)`);
+  await sleep(1500); resetNet(); await sleep(3000);
+  ok(net.bytes < 2000, `idle screen sends almost nothing (${net.bytes} bytes in 3 s)`);
 
   step('Control: click into the text box and type');
   await page.check('#vw-control');
@@ -106,6 +117,7 @@ try {
     return { x: window.screenX + r.x + 40, y: window.screenY + (window.outerHeight - window.innerHeight) + r.y + 30 };
   });
   const cb = await page.locator('#vw-canvas').boundingBox();
+  resetNet();
   await page.mouse.click(cb.x + (box.x / 1280) * cb.width, cb.y + (box.y / 800) * cb.height);
   // (keyboard.type doesn't hold Shift for capitals, so press Shift explicitly like a person would)
   await page.keyboard.press('Shift+KeyH');
@@ -117,6 +129,21 @@ try {
   const typed = await tpage.inputValue('#t');
   ok(typed === 'Hello from remora!\nline 2', `text arrived on the client exactly: ${JSON.stringify(typed)}`);
   ok(Number(await tpage.textContent('#c')) >= 1, 'mouse click arrived on the client');
+  await sleep(500);
+  const typingKB = net.bytes / 1024, wholeKB = (net.frames * keyframe) / 1024;
+  console.log(`    typing ${typed.length} characters: ${net.frames} updates, ${typingKB.toFixed(1)} KB sent ` +
+    `(whole-screen frames would have been about ${wholeKB.toFixed(0)} KB)`);
+  ok(typingKB < wholeKB / 4, 'changed-area updates use far less data than whole frames');
+
+  step('Quality presets');
+  for (const preset of ['minimal', 'low', 'high']) {
+    resetNet();
+    await page.selectOption('#vw-quality', preset);
+    await waitFor(() => net.frames > 0 && (page.textContent('#vw-stats').then((t) => t.includes(preset))), `${preset} applied`, 8000);
+    console.log(`    ${preset}: full picture ${(net.sizes[0] / 1024).toFixed(1)} KB`);
+  }
+  await page.selectOption('#vw-quality', 'auto');
+  ok(true, 'quality presets switch live and show in the viewer');
   await sleep(700);
   await page.screenshot({ path: `${SHOTS}/06-viewer-control.png` });
   await page.click('#vw-close');

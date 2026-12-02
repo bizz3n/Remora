@@ -125,6 +125,11 @@
       <strong id="vw-title"></strong>
       <span id="vw-status" class="pill"></span>
       <span class="spacer"></span>
+      <span id="vw-stats" class="small muted" title="Data received and frames per second"></span>
+      <select id="vw-quality" title="Picture quality. Auto adjusts to the connection.">
+        <option value="auto">Quality: Auto</option><option value="high">High</option><option value="balanced">Balanced</option>
+        <option value="low">Low bandwidth</option><option value="minimal">Minimal (grayscale)</option>
+      </select>
       <label class="chk"><input type="checkbox" id="vw-control"> Control mouse and keyboard</label>
       <select id="vw-combo"><option value="">Send keys…</option><option value="cad">Ctrl+Alt+Del (Windows service agent)</option><option value="win">Windows / Start key</option><option value="alttab">Alt+Tab</option><option value="taskmgr">Ctrl+Shift+Esc</option></select>
       <button class="ghost" id="vw-paste" title="Type the text from your clipboard on the remote computer">Type clipboard</button>

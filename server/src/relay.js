@@ -7,7 +7,11 @@ import { sha256, randomToken } from './auth.js';
 
 const AGENT_MAX_MSG = 16 * 1024 * 1024;
 const VIEWER_MAX_MSG = 64 * 1024;
-const VIEWER_BUFFER_LIMIT = 4 * 1024 * 1024; // skip frames for slow viewers
+// Frames are deltas, so none may be dropped. Instead the agent's next frame waits (via the
+// ack) until every viewer's socket has drained below this, which slows the agent to the
+// slowest viewer's link and keeps lag low.
+const VIEWER_DRAIN_LIMIT = 128 * 1024;
+const QUALITY_PRESETS = ['auto', 'high', 'balanced', 'low', 'minimal'];
 
 /** machineId -> live agent connection */
 export const agents = new Map();
@@ -84,7 +88,7 @@ export function createRelay({ authenticateUpgrade, clientIp }) {
       ws, id: machine.id, kind: machine.kind, ip,
       viewers: new Map(),          // viewerId -> viewer
       consented: new Set(),        // user ids allowed during this connection
-      lastFrame: null, info: null, streaming: false,
+      info: null, quality: null, streaming: false,
     };
     agents.set(machine.id, agent);
     send(ws, { type: 'welcome', id: machine.id, kind: machine.kind });
@@ -92,11 +96,15 @@ export function createRelay({ authenticateUpgrade, clientIp }) {
   }
 
   function onFrame(agent, data) {
-    agent.lastFrame = data;
-    for (const v of agent.viewers.values()) {
-      if (v.state === 'live' && v.ws.bufferedAmount < VIEWER_BUFFER_LIMIT) v.ws.send(data, { binary: true });
-    }
-    send(agent.ws, { type: 'ack' });
+    const live = [...agent.viewers.values()].filter((v) => v.state === 'live');
+    for (const v of live) v.ws.send(data, { binary: true });
+    const started = Date.now();
+    (function ackWhenDrained() {
+      if (agent.ws.readyState !== 1) return;
+      const busy = live.some((v) => v.ws.readyState === 1 && v.ws.bufferedAmount > VIEWER_DRAIN_LIMIT);
+      if (busy && Date.now() - started < 15000) return setTimeout(ackWhenDrained, 15);
+      send(agent.ws, { type: 'ack' });
+    })();
   }
 
   function onAgentMessage(agent, msg) {
@@ -109,6 +117,9 @@ export function createRelay({ authenticateUpgrade, clientIp }) {
       audit(v.user, msg.allowed ? 'session.consent_granted' : 'session.consent_denied', { target: agent.id, ip: agent.ip });
       if (msg.allowed) { agent.consented.add(v.user.id); goLive(agent, v); }
       else { send(v.ws, { type: 'status', state: 'denied' }); v.ws.close(1000, 'denied'); }
+    } else if (msg.type === 'quality') {
+      agent.quality = { level: String(msg.level).slice(0, 20), auto: !!msg.auto };
+      for (const v of agent.viewers.values()) if (v.state === 'live') send(v.ws, { type: 'quality', ...agent.quality });
     } else if (msg.type === 'ping') {
       db.prepare('UPDATE machines SET last_seen=? WHERE id=?').run(now(), agent.id);
     }
@@ -134,8 +145,9 @@ export function createRelay({ authenticateUpgrade, clientIp }) {
     v.state = 'live';
     send(v.ws, { type: 'status', state: 'live', control: v.control });
     if (agent.info) send(v.ws, { type: 'info', ...agent.info });
-    if (agent.lastFrame && agent.streaming) v.ws.send(agent.lastFrame, { binary: true });
+    if (agent.quality) send(v.ws, { type: 'quality', ...agent.quality });
     updateStreaming(agent);
+    send(agent.ws, { type: 'keyframe' }); // the new viewer needs a full picture
     send(agent.ws, { type: 'viewers', list: viewerList(agent) });
     audit(v.user, 'session.view_start', { target: agent.id, ip: v.ip });
   }
@@ -166,6 +178,8 @@ export function createRelay({ authenticateUpgrade, clientIp }) {
       } else if (msg.type === 'input' && v.control) {
         const input = sanitizeInput(msg);
         if (input) send(agent.ws, input);
+      } else if (msg.type === 'quality' && QUALITY_PRESETS.includes(msg.preset)) {
+        send(agent.ws, { type: 'quality', preset: msg.preset });
       } else if (msg.type === 'refresh') {
         send(agent.ws, { type: 'keyframe' });
       } else if (msg.type === 'key-combo' && v.control && ['win', 'alttab', 'taskmgr', 'cad'].includes(msg.combo)) {
