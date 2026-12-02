@@ -135,9 +135,10 @@
           <label>Username<input name="username" required></label>
           <label>Temporary password<input name="password" type="password" minlength="10" required></label>
           <label>Role<select name="role"><option value="technician">Technician</option><option value="admin">Admin</option></select></label>
+          <label>Computers<select name="accessMode"><option value="all">All computers</option><option value="some">Choose groups or computers…</option></select></label>
           <button class="primary">Add user</button>
         </form>
-        <table class="grid"><thead><tr><th>Username</th><th>Role</th><th>2FA</th><th>Status</th><th></th></tr></thead><tbody id="u-rows"></tbody></table>
+        <table class="grid"><thead><tr><th>Username</th><th>Role</th><th>2FA</th><th>Status</th><th>Computers</th><th></th></tr></thead><tbody id="u-rows"></tbody></table>
       </div>
 
       <div id="t-audit" class="tab hidden">

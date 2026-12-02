@@ -102,6 +102,14 @@ and public address, MAC, time zone, uptime, and whether the user is a local admi
 Site, department and device type are set with **Edit details**. Windows reports all of
 these. Linux and macOS report most of them.
 
+**Who can reach which computers:** on the Users tab, each technician has either **All
+computers** or a chosen set of groups and single computers (**Change**). A group also covers
+computers added to it later. Limited technicians see and can connect to only those
+computers. They also see only their own support codes, and they can't move a computer to
+another group. Admins always see everything. The server enforces this on every request and
+on live control and file transfer. When access is taken away, any open session to that
+computer is closed straight away. Existing users keep **All computers**.
+
 **Attended (one-time help):** Support sessions tab → Create support code. Send the client
 the link (or the 6 digit code for `https://your-server/join`). They download and run the
 app, then click **Allow** when it asks. Codes work once and expire after 30 minutes.

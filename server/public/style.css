@@ -106,6 +106,14 @@ table.grid { width: 100%; border-collapse: collapse; background: var(--panel); b
 #vw-msg { position: absolute; inset: auto 0 40% 0; text-align: center; color: #cfd8e3; font-size: 16px; pointer-events: none; }
 
 dialog { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--text); width: min(440px, calc(100vw - 32px)); padding: 20px; }
+dialog.wide { width: min(620px, calc(100vw - 32px)); }
+.acc-mode { display: flex; flex-direction: column; gap: 6px; margin: 10px 0; }
+.acc-pick { border: 1px solid var(--line); border-radius: 8px; margin: 10px 0; padding: 8px 12px 10px; }
+.acc-pick legend { font-weight: 600; padding: 0 4px; }
+.acc-pick:disabled { opacity: .5; }
+.acc-list { display: flex; flex-direction: column; gap: 6px; max-height: 190px; overflow: auto; padding: 4px 0; }
+.acc-list label.chk { white-space: normal; }
+.acc-filter { margin: 4px 0 6px; padding: 6px 8px; }
 dialog::backdrop { background: rgba(0,0,0,.45); }
 .toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--text); color: var(--bg); padding: 10px 16px; border-radius: 8px; z-index: 10; }
 .toast.err { background: var(--danger); color: #fff; }

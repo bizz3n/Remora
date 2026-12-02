@@ -23,7 +23,7 @@ let listCounter = 0;
 
 function send(ws, obj) { if (ws.readyState === 1) ws.send(JSON.stringify(obj)); }
 
-export function createRelay({ authenticateUpgrade, clientIp }) {
+export function createRelay({ authenticateUpgrade, clientIp, canView }) {
   const agentWss = new WebSocketServer({ noServer: true, maxPayload: AGENT_MAX_MSG });
   const viewerWss = new WebSocketServer({ noServer: true, maxPayload: VIEWER_MAX_MSG });
 
@@ -330,6 +330,10 @@ export function createRelay({ authenticateUpgrade, clientIp }) {
       const user = authenticateUpgrade(req);
       const machineId = url.searchParams.get('machine') || '';
       if (!user) { socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n'); return socket.destroy(); }
+      if (!canView(user, machineId)) {
+        audit(user, 'session.access_denied', { target: machineId.slice(0, 64), ip: clientIp(req) });
+        socket.write('HTTP/1.1 403 Forbidden\r\n\r\n'); return socket.destroy();
+      }
       viewerWss.handleUpgrade(req, socket, head, (ws) => viewerWss.emit('connection', ws, req, user, machineId));
     } else socket.destroy();
   };
@@ -351,6 +355,14 @@ export const agentVersionOf = (id) => agents.get(id)?.version || '';
 export function agentTooOld(version) {
   const [a, b] = String(version || '0').split('.').map((n) => parseInt(n, 10) || 0);
   return a === 0 && b < 2;
+}
+
+/** Close a user's live views of machines they may no longer reach. */
+export function dropViewers(userId, stillAllowed) {
+  for (const a of agents.values()) {
+    if (stillAllowed(a.id)) continue;
+    for (const v of a.viewers.values()) if (v.user.id === userId) { send(v.ws, { type: 'status', state: 'ended', reason: 'access removed' }); v.ws.close(4403, 'access removed'); }
+  }
 }
 
 /** Technicians currently viewing a machine. */
