@@ -1,4 +1,4 @@
-# HelmDesk
+# Remora
 
 Self-hosted, browser-based remote support. Technicians sign in (password + mandatory 2FA)
 and view and control Windows, macOS and Linux computers from the browser. Computers join
