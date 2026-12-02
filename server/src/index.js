@@ -417,4 +417,5 @@ const handleUpgrade = createRelay({
 server.on('upgrade', handleUpgrade);
 setInterval(A.pruneSessions, 3600 * 1000).unref();
 
-server.listen(PORT, () => console.log(`${BRAND} server listening on ${TLS ? 'https' : 'http'}://0.0.0.0:${PORT}  (agents from ${AGENT_DIR})`));
+const HOST = process.env.HOST || '0.0.0.0';
+server.listen(PORT, HOST, () => console.log(`${BRAND} server listening on ${TLS ? 'https' : 'http'}://${HOST}:${PORT}  (agents from ${AGENT_DIR})`));

@@ -34,6 +34,17 @@ code and must click "Allow" before anyone sees their screen).
 3. **Viewer (browser).** A canvas that draws frames and turns mouse and keyboard events
    into normalized input messages.
 
+## Windows agent: service + session helper
+
+On Windows the installer registers a LocalSystem service (`HelmDeskAgent`). A service has no
+screen, so it launches `helmdesk-agent.exe session` as SYSTEM inside the session that owns
+the physical console, and relaunches it whenever that changes (sign in, sign out, switch
+user) or the helper exits. Because the helper is SYSTEM, its capture and input thread can
+follow the input desktop onto the secure desktop, so technicians see and control the
+sign-in screen, lock screen and UAC prompts. Ctrl+Alt+Del is sent by the service itself
+(`SendSAS`), at the helper's request over a pipe. The machine key is readable only by SYSTEM
+and Administrators.
+
 ## Transport: why relay first, WebRTC later
 
 The MVP sends JPEG frames through the server over WebSockets, with one frame in flight
@@ -73,8 +84,6 @@ In:
 
 Not yet (planned):
 - WebRTC video, multiple monitors, clipboard sync, file transfer, chat
-- Running as a Windows **service** that works at the login screen and across user
-  switching (needs a service that spawns a helper in the active user session)
 - Code signing (needed to avoid SmartScreen warnings; appended config must then move to
   a signed-friendly spot such as the file name or a resource)
 - macOS and Linux agents (the agent compiles for Linux today with a demo screen source
