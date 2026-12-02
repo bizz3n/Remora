@@ -234,6 +234,9 @@ type session struct {
 	files   *fileManager
 	autoQ   bool // quality chosen automatically
 	level   int  // quality level when not automatic
+	done    chan struct{}
+	snapReq chan struct{}
+	infoReq chan struct{}
 }
 
 func (s *session) send(v any) error {
@@ -274,7 +277,8 @@ func serve(ws *websocket.Conn, hello map[string]any, attended bool) (fatal bool,
 	}
 	defer scr.Close()
 	s := &session{ws: ws, scr: scr, in: newInput(scr), ackCh: make(chan struct{}, 1), keyCh: make(chan struct{}, 1), attend: attended,
-		autoQ: true, level: levelIndex("balanced")}
+		autoQ: true, level: levelIndex("balanced"),
+		done: make(chan struct{}), snapReq: make(chan struct{}, 1), infoReq: make(chan struct{}, 1)}
 	s.streamC = sync.NewCond(&s.mu)
 	s.files = newFileManager(s)
 	defer s.files.closeAll()
@@ -301,6 +305,7 @@ func serve(ws *websocket.Conn, hello map[string]any, attended bool) (fatal bool,
 		s.closed = true
 		s.streamC.Broadcast()
 		s.mu.Unlock()
+		close(s.done)
 	}()
 
 	for {
@@ -324,6 +329,7 @@ func serve(ws *websocket.Conn, hello map[string]any, attended bool) (fatal bool,
 			log.Printf("connected as %v", m["id"])
 			if !attended {
 				setStatus("connected", "", "")
+				go s.backgroundLoop()
 			}
 			if attended {
 				attendedConnected()
@@ -407,6 +413,10 @@ func serve(ws *websocket.Conn, hello map[string]any, attended bool) (fatal bool,
 		case "file-cancel":
 			id, _ := m["id"].(string)
 			s.files.remove(id)
+		case "snapshot":
+			poke(s.snapReq)
+		case "sysinfo-refresh":
+			poke(s.infoReq)
 		case "update":
 			if !attended {
 				go s.handleUpdate(m)

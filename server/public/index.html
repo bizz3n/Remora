@@ -68,10 +68,35 @@
           <label class="chk"><input type="checkbox" id="m-online"> Online only</label>
         </div>
         <table class="grid">
-          <thead><tr><th></th><th>Name</th><th>Group</th><th>OS</th><th>Signed-in user</th><th>Last seen</th><th></th></tr></thead>
+          <thead><tr><th></th><th>Screen</th><th>Name</th><th>Group</th><th>OS</th><th>Signed-in user</th><th>Last seen</th><th></th></tr></thead>
           <tbody id="m-rows"></tbody>
         </table>
         <p class="empty hidden" id="m-empty">No computers yet. An admin can create an installer on the <b>Installers</b> tab, or start a <b>Support session</b> for a one-time connection.</p>
+      </div>
+
+      <div id="t-machine" class="tab hidden">
+        <div class="toolbar">
+          <button class="link" id="md-back">&larr; Computers</button>
+        </div>
+        <div class="md-head">
+          <div>
+            <h2 id="md-name"></h2>
+            <div class="muted small" id="md-sub"></div>
+          </div>
+          <div class="row">
+            <button class="ghost" id="md-edit">Edit details</button>
+            <button class="primary" id="md-connect">Connect</button>
+          </div>
+        </div>
+        <div class="md-grid">
+          <figure class="card md-shot">
+            <div class="md-shot-box"><img id="md-snap" alt="Desktop snapshot"><p class="muted hidden" id="md-nosnap">No snapshot yet.</p></div>
+            <figcaption class="row small muted"><span id="md-snap-age"></span><span class="spacer"></span><button class="link" id="md-snap-refresh">Refresh snapshot</button></figcaption>
+          </figure>
+          <div class="card md-glance" id="md-glance"></div>
+        </div>
+        <div class="row small muted md-updated"><span id="md-info-age"></span><button class="link" id="md-info-refresh">Update info</button></div>
+        <div class="md-cards" id="md-cards"></div>
       </div>
 
       <div id="t-support" class="tab hidden">
