@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Get remote support</title>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="icon" href="/logo.svg">
+</head>
+<body class="join">
+  <section class="auth">
+    <div class="card">
+      <div class="brand"><img src="/logo.svg" alt=""><span class="brand-name">HelmDesk</span></div>
+      <form id="f-code">
+        <h1>Get remote support</h1>
+        <p class="muted">Enter the 6 digit code your technician gave you.</p>
+        <input name="code" class="codebox" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" autocomplete="off" required autofocus>
+        <p class="err" id="err"></p>
+        <button class="primary">Continue</button>
+      </form>
+      <div id="next" class="hidden">
+        <h1>Download the support app</h1>
+        <div id="dl"></div>
+        <p class="small muted">Your technician cannot see or control anything until you click <b>Allow</b> in the prompt that appears. You can end the session at any time by closing the app.</p>
+      </div>
+    </div>
+  </section>
+  <script src="/join.js" type="module"></script>
+</body>
+</html>

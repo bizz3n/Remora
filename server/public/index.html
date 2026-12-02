@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>HelmDesk</title>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="icon" href="/logo.svg">
+</head>
+<body>
+  <!-- Sign in -->
+  <section id="v-login" class="auth hidden">
+    <form class="card" id="f-login">
+      <div class="brand"><img src="/logo.svg" alt=""><span class="brand-name">HelmDesk</span></div>
+      <h1>Technician sign in</h1>
+      <label>Username<input name="username" autocomplete="username" required></label>
+      <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
+      <p class="err" data-err></p>
+      <button class="primary">Sign in</button>
+      <p class="muted small">Need help from a technician? <a href="/join">Enter a support code</a></p>
+    </form>
+  </section>
+
+  <!-- 2FA setup -->
+  <section id="v-mfa-setup" class="auth hidden">
+    <form class="card" id="f-mfa-setup">
+      <h1>Set up two-factor sign in</h1>
+      <p class="muted">Two-factor is required for every technician. Scan this with an authenticator app (Microsoft Authenticator, Google Authenticator, 1Password, Authy), then enter the 6 digit code it shows.</p>
+      <img id="mfa-qr" class="qr" alt="QR code">
+      <p class="small muted">Can't scan? Enter this key: <code id="mfa-secret"></code></p>
+      <label>Code<input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,7}" required></label>
+      <p class="err" data-err></p>
+      <button class="primary">Turn on and continue</button>
+    </form>
+  </section>
+
+  <!-- 2FA verify -->
+  <section id="v-mfa-verify" class="auth hidden">
+    <form class="card" id="f-mfa-verify">
+      <h1>Enter your 2FA code</h1>
+      <p class="muted">Open your authenticator app and enter the current 6 digit code.</p>
+      <label>Code<input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,7}" required autofocus></label>
+      <p class="err" data-err></p>
+      <button class="primary">Verify</button>
+      <button type="button" class="link" data-logout>Use a different account</button>
+    </form>
+  </section>
+
+  <!-- Main app -->
+  <section id="v-app" class="hidden">
+    <header class="topbar">
+      <div class="brand"><img src="/logo.svg" alt=""><span class="brand-name">HelmDesk</span></div>
+      <nav id="tabs">
+        <button data-tab="machines" class="active">Computers</button>
+        <button data-tab="support">Support sessions</button>
+        <button data-tab="installers" data-admin>Installers</button>
+        <button data-tab="users" data-admin>Users</button>
+        <button data-tab="audit" data-admin>Audit log</button>
+      </nav>
+      <div class="me"><span id="me-name"></span> <button class="ghost" id="btn-password">Password</button> <button class="ghost" data-logout>Sign out</button></div>
+    </header>
+
+    <main>
+      <div id="t-machines" class="tab">
+        <div class="toolbar">
+          <h2>Computers</h2>
+          <input id="m-filter" type="search" placeholder="Filter by name, group, user, OS">
+          <label class="chk"><input type="checkbox" id="m-online"> Online only</label>
+        </div>
+        <table class="grid">
+          <thead><tr><th></th><th>Name</th><th>Group</th><th>OS</th><th>Signed-in user</th><th>Last seen</th><th></th></tr></thead>
+          <tbody id="m-rows"></tbody>
+        </table>
+        <p class="empty hidden" id="m-empty">No computers yet. An admin can create an installer on the <b>Installers</b> tab, or start a <b>Support session</b> for a one-time connection.</p>
+      </div>
+
+      <div id="t-support" class="tab hidden">
+        <div class="toolbar"><h2>Support sessions</h2></div>
+        <form class="card inline" id="f-session">
+          <label>Client or ticket (optional)<input name="label" maxlength="100" placeholder="e.g. Jane at Acme, ticket 4411"></label>
+          <button class="primary">Create support code</button>
+        </form>
+        <div id="new-code" class="card hidden"></div>
+        <h3>Waiting for client</h3>
+        <table class="grid"><thead><tr><th>Code</th><th>Label</th><th>Created by</th><th>Expires</th><th></th></tr></thead><tbody id="s-rows"></tbody></table>
+        <p class="muted small">Connected sessions appear on the Computers tab. The client must click <b>Allow</b> before you can see their screen.</p>
+      </div>
+
+      <div id="t-installers" class="tab hidden">
+        <div class="toolbar"><h2>Installers for unattended access</h2></div>
+        <form class="card inline" id="f-installer">
+          <label>Group<input name="group" maxlength="100" placeholder="e.g. Acme Corp"></label>
+          <label>Number of computers<input name="uses" type="number" min="1" max="1000" value="1"></label>
+          <label>Valid for (days)<input name="days" type="number" min="1" max="90" value="7"></label>
+          <button class="primary">Create installer</button>
+        </form>
+        <div id="new-installer" class="card hidden"></div>
+        <h3>Active installer links</h3>
+        <table class="grid"><thead><tr><th>Group</th><th>Computers left</th><th>Expires</th><th>Created by</th><th></th></tr></thead><tbody id="i-rows"></tbody></table>
+      </div>
+
+      <div id="t-users" class="tab hidden">
+        <div class="toolbar"><h2>Users</h2></div>
+        <form class="card inline" id="f-user">
+          <label>Username<input name="username" required></label>
+          <label>Temporary password<input name="password" type="password" minlength="10" required></label>
+          <label>Role<select name="role"><option value="technician">Technician</option><option value="admin">Admin</option></select></label>
+          <button class="primary">Add user</button>
+        </form>
+        <table class="grid"><thead><tr><th>Username</th><th>Role</th><th>2FA</th><th>Status</th><th></th></tr></thead><tbody id="u-rows"></tbody></table>
+      </div>
+
+      <div id="t-audit" class="tab hidden">
+        <div class="toolbar"><h2>Audit log</h2><input id="a-filter" type="search" placeholder="Search actions, users, targets"></div>
+        <table class="grid audit"><thead><tr><th>Time</th><th>User</th><th>Action</th><th>Target</th><th>IP</th><th>Detail</th></tr></thead><tbody id="a-rows"></tbody></table>
+        <button class="ghost" id="a-more">Load older</button>
+      </div>
+    </main>
+  </section>
+
+  <!-- Remote viewer -->
+  <section id="v-viewer" class="hidden">
+    <header class="viewer-bar">
+      <button class="ghost" id="vw-close">← Back</button>
+      <strong id="vw-title"></strong>
+      <span id="vw-status" class="pill"></span>
+      <span class="spacer"></span>
+      <label class="chk"><input type="checkbox" id="vw-control"> Control mouse and keyboard</label>
+      <select id="vw-combo"><option value="">Send keys…</option><option value="win">Windows / Start key</option><option value="alttab">Alt+Tab</option><option value="taskmgr">Ctrl+Shift+Esc</option></select>
+      <button class="ghost" id="vw-paste" title="Type the text from your clipboard on the remote computer">Type clipboard</button>
+      <button class="ghost" id="vw-fit">Fit</button>
+      <button class="ghost" id="vw-full">Full screen</button>
+    </header>
+    <div id="vw-stage" tabindex="0"><canvas id="vw-canvas"></canvas><div id="vw-msg"></div></div>
+  </section>
+
+  <dialog id="dlg"><form method="dialog" id="dlg-form"></form></dialog>
+  <script src="/app.js" type="module"></script>
+</body>
+</html>
