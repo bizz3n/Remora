@@ -205,6 +205,36 @@ try {
   await waitFor(async () => (await page.textContent('#vw-status')) === 'Viewing', 'live after consent');
   await waitFor(() => page.evaluate(() => document.querySelector('#vw-canvas').width > 100), 'attended frame');
   ok(true, 'client allowed: live view');
+
+  step('Multiple monitors (demo agent has two 1280x720 monitors side by side)');
+  await page.waitForSelector('#vw-display:not(.hidden)');
+  const opts = await page.$$eval('#vw-display option', (os) => os.map((o) => o.textContent));
+  ok(opts.length === 3 && opts[2] === 'All screens', `monitor picker offers: ${opts.join(', ')}`);
+  const ratio = () => page.evaluate(() => { const c = document.querySelector('#vw-canvas'); return c.width / c.height; });
+  // Pixel brightness at a fraction of the picture, to find the agent's pointer marker.
+  const bright = (fx, fy) => page.evaluate(([fx, fy]) => {
+    const c = document.querySelector('#vw-canvas');
+    const d = c.getContext('2d').getImageData(Math.round(fx * c.width), Math.round(fy * c.height), 1, 1).data;
+    return d[0] > 235 && d[1] > 235 && d[2] > 235;
+  }, [fx, fy]);
+  await page.selectOption('#vw-display', '-1');
+  await waitFor(async () => Math.abs((await ratio()) - 2560 / 720) < 0.05, 'all-screens picture');
+  ok(true, '"All screens" shows both monitors side by side');
+  await page.check('#vw-control');
+  await waitFor(async () => (await page.textContent('#vw-status')) === 'Controlling', 'control on');
+  const cb3 = await page.locator('#vw-canvas').boundingBox();
+  await page.mouse.move(cb3.x + 0.75 * cb3.width, cb3.y + 0.5 * cb3.height); // centre of monitor 2
+  await waitFor(() => bright(0.75, 0.5), 'pointer on monitor 2 in all-screens view', 8000);
+  ok(true, 'mouse position maps correctly across monitors in "All screens"');
+  await sleep(300);
+  await page.screenshot({ path: `${SHOTS}/06a-all-screens.png` });
+  await page.selectOption('#vw-display', '1');
+  await waitFor(async () => Math.abs((await ratio()) - 1280 / 720) < 0.05 && bright(0.5, 0.5), 'monitor 2 alone, pointer at its centre');
+  ok(true, 'switching to monitor 2 shows only that monitor, with the pointer where expected');
+  const cb4 = await page.locator('#vw-canvas').boundingBox();
+  await page.mouse.move(cb4.x + 0.25 * cb4.width, cb4.y + 0.25 * cb4.height);
+  await waitFor(() => bright(0.25, 0.25), 'pointer follows on monitor 2', 8000);
+  ok(true, 'mouse maps correctly within monitor 2');
   await page.click('#vw-close');
 
   const reused = spawn(agentBin, ['--server', BASE, '--code', code2, '--demo', '--insecure', '--yes']);

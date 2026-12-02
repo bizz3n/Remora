@@ -374,6 +374,15 @@ func serve(ws *websocket.Conn, hello map[string]any, attended bool) (fatal bool,
 			case s.keyCh <- struct{}{}:
 			default:
 			}
+		case "display":
+			i, _ := m["index"].(float64)
+			s.scr.Select(int(i))
+			s.in.ReleaseAll()
+			s.sendDisplays()
+			select {
+			case s.keyCh <- struct{}{}:
+			default:
+			}
 		case "fs-list":
 			go s.files.list(m)
 		case "file-get":
@@ -424,6 +433,9 @@ func (s *session) streamLoop() {
 			enc.prev = nil // next frame is a keyframe
 			reported = ""
 		}
+		if reported == "" {
+			s.sendDisplays()
+		}
 		closed := s.closed
 		auto, want := s.autoQ, s.level
 		s.mu.Unlock()
@@ -448,6 +460,7 @@ func (s *session) streamLoop() {
 		}
 		if s.scr.SizeChanged(w, h) {
 			s.send(map[string]any{"type": "info", "width": w, "height": h})
+			s.sendDisplays()
 			force = true
 		}
 		msg := enc.encode(frame, force)
@@ -499,6 +512,16 @@ func (s *session) streamLoop() {
 			time.Sleep(minInterval - d)
 		}
 	}
+}
+
+// sendDisplays tells viewers which monitors exist and which one is shown.
+func (s *session) sendDisplays() {
+	ds := s.scr.Displays()
+	list := make([]map[string]int, len(ds))
+	for i, d := range ds {
+		list[i] = map[string]int{"x": d.Min.X, "y": d.Min.Y, "w": d.Dx(), "h": d.Dy()}
+	}
+	s.send(map[string]any{"type": "displays", "list": list, "selected": s.scr.Selected()})
 }
 
 func (s *session) reportQuality(level int, auto bool) {

@@ -262,6 +262,7 @@ function openViewer(m) {
   vw = { ws, m, control: false, fit: true, bytes: 0, frames: 0, quality: null };
   setStatus('Connecting…');
   $('#vw-quality').value = 'auto';
+  $('#vw-display').classList.add('hidden');
   fp = { path: '', parent: '', entries: [] }; transfers.clear(); renderTransfers();
   $('#vw-files').classList.add('hidden');
   $('#vw-stats').textContent = '';
@@ -300,6 +301,7 @@ function openViewer(m) {
     if (typeof e.data !== 'string') return new Uint8Array(e.data)[0] === 0x46 ? onFileChunk(e.data) : onFrame(e.data);
     const msg = JSON.parse(e.data);
     if (msg.type === 'quality') vw.quality = msg;
+    if (msg.type === 'displays') renderDisplays(msg);
     if (msg.type.startsWith('fs-') || msg.type.startsWith('file-')) return onFileMessage(msg);
     if (msg.type === 'status') {
       if (msg.state === 'waiting-consent') { setStatus('Waiting for client', 'amber'); $('#vw-msg').textContent = 'Waiting for the client to click Allow on their screen…'; }
@@ -424,6 +426,16 @@ $('#fp-transfers').addEventListener('click', (e) => {
   const t = transfers.get(id); t.state = 'error'; t.error = 'cancelled';
   vsend({ type: 'file-cancel', id }); renderTransfers();
 });
+
+function renderDisplays(msg) {
+  const sel = $('#vw-display');
+  const opts = msg.list.map((d, i) => `<option value="${i}">Monitor ${i + 1} (${d.w}×${d.h})</option>`);
+  if (msg.list.length > 1) opts.push('<option value="-1">All screens</option>');
+  sel.innerHTML = opts.join('');
+  sel.value = String(msg.selected);
+  sel.classList.toggle('hidden', msg.list.length < 2);
+}
+$('#vw-display').addEventListener('change', (e) => { vsend({ type: 'display', index: Number(e.target.value) }); $('#vw-stage').focus(); });
 
 function setStatus(text, color = '') { const s = $('#vw-status'); s.textContent = text; s.className = `pill ${color}`; }
 function closeViewer() {

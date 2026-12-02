@@ -83,7 +83,7 @@ In:
 - Audit log page
 
 Not yet (planned):
-- WebRTC video, multiple monitors, clipboard sync, chat
+- WebRTC video, clipboard sync, chat
 - Code signing (needed to avoid SmartScreen warnings; appended config must then move to
   a signed-friendly spot such as the file name or a resource)
 - macOS and Linux agents (the agent compiles for Linux today with a demo screen source

@@ -123,6 +123,10 @@ export function createRelay({ authenticateUpgrade, clientIp }) {
     } else if (msg.type === 'quality') {
       agent.quality = { level: String(msg.level).slice(0, 20), auto: !!msg.auto };
       for (const v of agent.viewers.values()) if (v.state === 'live') send(v.ws, { type: 'quality', ...agent.quality });
+    } else if (msg.type === 'displays' && Array.isArray(msg.list)) {
+      agent.displays = { type: 'displays', selected: msg.selected | 0,
+        list: msg.list.slice(0, 16).map((d) => ({ x: d.x | 0, y: d.y | 0, w: d.w | 0, h: d.h | 0 })) };
+      for (const v of agent.viewers.values()) if (v.state === 'live') send(v.ws, agent.displays);
     } else if (msg.type === 'fs-list-result') {
       const v = agent.listReqs.get(msg.req);
       agent.listReqs.delete(msg.req);
@@ -170,6 +174,7 @@ export function createRelay({ authenticateUpgrade, clientIp }) {
     send(v.ws, { type: 'status', state: 'live', control: v.control });
     if (agent.info) send(v.ws, { type: 'info', ...agent.info });
     if (agent.quality) send(v.ws, { type: 'quality', ...agent.quality });
+    if (agent.displays) send(v.ws, agent.displays);
     updateStreaming(agent);
     send(agent.ws, { type: 'keyframe' }); // the new viewer needs a full picture
     send(agent.ws, { type: 'viewers', list: viewerList(agent) });
@@ -207,6 +212,8 @@ export function createRelay({ authenticateUpgrade, clientIp }) {
       } else if (msg.type === 'input' && v.control) {
         const input = sanitizeInput(msg);
         if (input) send(agent.ws, input);
+      } else if (msg.type === 'display' && Number.isInteger(msg.index) && msg.index >= -1 && msg.index < 16) {
+        send(agent.ws, { type: 'display', index: msg.index });
       } else if (msg.type === 'fs-list') {
         const req = ++listCounter;
         agent.listReqs.set(req, v);

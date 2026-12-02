@@ -27,6 +27,7 @@ var (
 	pMapVirtualKey   = user32.NewProc("MapVirtualKeyW")
 	pMessageBox      = user32.NewProc("MessageBoxW")
 	pSetDPIAware     = user32.NewProc("SetProcessDPIAware")
+	pSetDPICtx       = user32.NewProc("SetProcessDpiAwarenessContext")
 	pAllocConsole    = kernel32.NewProc("AllocConsole")
 	pSetConsoleTitle = kernel32.NewProc("SetConsoleTitleW")
 	pShellExecute    = shell32.NewProc("ShellExecuteW")
@@ -40,7 +41,14 @@ func configPath() string {
 }
 
 func setupPlatform() {
-	pSetDPIAware.Call() // capture and cursor positions in real pixels on scaled displays
+	// Capture and cursor positions in real pixels on every monitor, even when monitors use
+	// different scaling (per-monitor aware v2, Windows 10 1703+; older: system aware).
+	if pSetDPICtx.Find() == nil {
+		if r, _, _ := pSetDPICtx.Call(^uintptr(3)); r != 0 { // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
+			return
+		}
+	}
+	pSetDPIAware.Call()
 }
 
 func setupLogFile(name string) {
