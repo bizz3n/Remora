@@ -4,6 +4,7 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"os/user"
 )
 
@@ -19,4 +20,11 @@ func consoleUserName() string {
 		return u.Username
 	}
 	return ""
+}
+
+func userHomeDir() string {
+	if h, err := os.UserHomeDir(); err == nil {
+		return h
+	}
+	return "/"
 }

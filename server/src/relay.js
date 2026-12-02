@@ -6,7 +6,7 @@ import { audit } from './audit.js';
 import { sha256, randomToken } from './auth.js';
 
 const AGENT_MAX_MSG = 16 * 1024 * 1024;
-const VIEWER_MAX_MSG = 64 * 1024;
+const VIEWER_MAX_MSG = 256 * 1024; // file chunks are 48 KB
 // Frames are deltas, so none may be dropped. Instead the agent's next frame waits (via the
 // ack) until every viewer's socket has drained below this, which slows the agent to the
 // slowest viewer's link and keeps lag low.
@@ -17,6 +17,7 @@ const QUALITY_PRESETS = ['auto', 'high', 'balanced', 'low', 'minimal'];
 export const agents = new Map();
 
 export const isOnline = (id) => agents.has(id);
+let listCounter = 0;
 
 function send(ws, obj) { if (ws.readyState === 1) ws.send(JSON.stringify(obj)); }
 
@@ -38,7 +39,7 @@ export function createRelay({ authenticateUpgrade, clientIp }) {
         agent = handleHello(ws, msg, ip);
         return;
       }
-      if (isBinary) return onFrame(agent, data);
+      if (isBinary) return data[0] === 0x46 /* 'F' */ ? onFileChunk(agent, data) : onFrame(agent, data);
       let msg; try { msg = JSON.parse(data); } catch { return; }
       onAgentMessage(agent, msg);
     });
@@ -89,6 +90,8 @@ export function createRelay({ authenticateUpgrade, clientIp }) {
       viewers: new Map(),          // viewerId -> viewer
       consented: new Set(),        // user ids allowed during this connection
       info: null, quality: null, streaming: false,
+      transfers: new Map(),        // transfer id -> { viewer, dir, path, name, size }
+      listReqs: new Map(),         // fs-list request id -> viewer
     };
     agents.set(machine.id, agent);
     send(ws, { type: 'welcome', id: machine.id, kind: machine.kind });
@@ -120,9 +123,30 @@ export function createRelay({ authenticateUpgrade, clientIp }) {
     } else if (msg.type === 'quality') {
       agent.quality = { level: String(msg.level).slice(0, 20), auto: !!msg.auto };
       for (const v of agent.viewers.values()) if (v.state === 'live') send(v.ws, { type: 'quality', ...agent.quality });
+    } else if (msg.type === 'fs-list-result') {
+      const v = agent.listReqs.get(msg.req);
+      agent.listReqs.delete(msg.req);
+      if (v) send(v.ws, msg);
+    } else if (['file-meta', 'file-ack', 'file-done', 'file-error'].includes(msg.type)) {
+      const t = agent.transfers.get(msg.id);
+      if (!t) return;
+      send(t.viewer.ws, msg);
+      if (msg.type === 'file-meta') t.size = msg.size;
+      if (msg.type === 'file-ack' && msg.path) t.path = msg.path;
+      if (msg.type === 'file-done' || msg.type === 'file-error') {
+        agent.transfers.delete(msg.id);
+        const ok = msg.type === 'file-done';
+        audit(t.viewer.user, ok ? (t.dir === 'down' ? 'file.downloaded' : 'file.uploaded') : 'file.transfer_failed',
+          { target: agent.id, ip: t.viewer.ip, detail: { path: msg.path || t.path, size: msg.size ?? t.size, ...(ok ? {} : { error: String(msg.message).slice(0, 200), direction: t.dir }) } });
+      }
     } else if (msg.type === 'ping') {
       db.prepare('UPDATE machines SET last_seen=? WHERE id=?').run(now(), agent.id);
     }
+  }
+
+  function onFileChunk(agent, data) {
+    const t = agent.transfers.get(data.subarray(1, 9).toString('latin1'));
+    if (t && t.dir === 'down' && t.viewer.ws.readyState === 1) t.viewer.ws.send(data, { binary: true });
   }
 
   function onAgentClose(agent) {
@@ -169,7 +193,12 @@ export function createRelay({ authenticateUpgrade, clientIp }) {
     } else goLive(agent, v);
 
     ws.on('message', (data, isBinary) => {
-      if (isBinary || v.state !== 'live') return;
+      if (v.state !== 'live') return;
+      if (isBinary) { // upload chunk: 'F' | id | data
+        const t = data[0] === 0x46 && agent.transfers.get(data.subarray(1, 9).toString('latin1'));
+        if (t && t.viewer === v && t.dir === 'up') agent.ws.send(data, { binary: true });
+        return;
+      }
       let msg; try { msg = JSON.parse(data); } catch { return; }
       if (msg.type === 'control') {
         v.control = !!msg.on;
@@ -178,6 +207,23 @@ export function createRelay({ authenticateUpgrade, clientIp }) {
       } else if (msg.type === 'input' && v.control) {
         const input = sanitizeInput(msg);
         if (input) send(agent.ws, input);
+      } else if (msg.type === 'fs-list') {
+        const req = ++listCounter;
+        agent.listReqs.set(req, v);
+        send(agent.ws, { type: 'fs-list', req, path: String(msg.path ?? '').slice(0, 4096) });
+      } else if ((msg.type === 'file-get' || msg.type === 'file-put') && /^[A-Za-z0-9]{8}$/.test(msg.id) && !agent.transfers.has(msg.id)) {
+        const dir = msg.type === 'file-get' ? 'down' : 'up';
+        const t = { viewer: v, dir, path: String(msg.path ?? msg.dir ?? '').slice(0, 4096), name: String(msg.name ?? '').slice(0, 255), size: Number(msg.size) || 0 };
+        agent.transfers.set(msg.id, t);
+        if (dir === 'down') send(agent.ws, { type: 'file-get', id: msg.id, path: t.path });
+        else send(agent.ws, { type: 'file-put', id: msg.id, dir: t.path, name: t.name, size: t.size });
+        audit(user, dir === 'down' ? 'file.download_started' : 'file.upload_started', { target: machineId, ip: v.ip, detail: dir === 'down' ? { path: t.path } : { folder: t.path, name: t.name, size: t.size } });
+      } else if (msg.type === 'file-ack' || msg.type === 'file-cancel') {
+        const t = agent.transfers.get(msg.id);
+        if (t && t.viewer === v) {
+          send(agent.ws, { type: msg.type, id: msg.id, n: Number(msg.n) || 0 });
+          if (msg.type === 'file-cancel') agent.transfers.delete(msg.id);
+        }
       } else if (msg.type === 'quality' && QUALITY_PRESETS.includes(msg.preset)) {
         send(agent.ws, { type: 'quality', preset: msg.preset });
       } else if (msg.type === 'refresh') {
@@ -189,6 +235,7 @@ export function createRelay({ authenticateUpgrade, clientIp }) {
     });
     ws.on('close', () => {
       agent.viewers.delete(v.id);
+      for (const [id, t] of agent.transfers) if (t.viewer === v) { send(agent.ws, { type: 'file-cancel', id }); agent.transfers.delete(id); }
       if (v.state === 'live') audit(user, 'session.view_end', { target: machineId, ip: v.ip, detail: { seconds: Math.round((now() - v.since) / 1000) } });
       if (v.state === 'waiting') send(agent.ws, { type: 'cancel', viewerId: v.id });
       updateStreaming(agent);

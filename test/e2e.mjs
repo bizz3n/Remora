@@ -6,6 +6,7 @@
 //   node test/e2e.mjs [screenshot-dir]
 import { spawn, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -91,7 +92,9 @@ try {
   ok(fs.existsSync('/etc/remora/agent.json') && fs.existsSync('/etc/xdg/autostart/remora-agent.desktop'), 'installed config + autostart entry');
   const reuse = await fetch(BASE + '/api/agent/enroll', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token, hostname: 'x' }) });
   ok(reuse.status === 403, 'single-use install token cannot be reused');
-  run('/opt/remora/remora-agent', ['run', '--insecure'], { env: { ...process.env, DISPLAY, HOME: fs.mkdtempSync(path.join(os.tmpdir(), 'hd-home-')) } });
+  const agentHome = fs.mkdtempSync(path.join(os.tmpdir(), 'hd-home-'));
+  fs.writeFileSync(path.join(agentHome, 'report-from-client.bin'), crypto.randomBytes(700 * 1024 + 123));
+  run('/opt/remora/remora-agent', ['run', '--insecure'], { env: { ...process.env, DISPLAY, HOME: agentHome } });
 
   step('See the computer online and connect');
   await page.click('[data-tab=machines]');
@@ -146,6 +149,26 @@ try {
   ok(true, 'quality presets switch live and show in the viewer');
   await sleep(700);
   await page.screenshot({ path: `${SHOTS}/06-viewer-control.png` });
+
+  step('File transfer in both directions');
+  await page.click('#vw-files-btn');
+  await page.waitForSelector('#fp-list .fp-row');
+  ok((await page.inputValue('#fp-path')) === agentHome, 'file panel opens in the remote user\'s home folder');
+  const upName = 'tool-from-technician.bin', upData = crypto.randomBytes(1024 * 1024 + 77);
+  await page.setInputFiles('#fp-input', { name: upName, mimeType: 'application/octet-stream', buffer: upData });
+  await page.waitForSelector('#fp-transfers .xfer:has-text("Saved to")', { timeout: 30000 });
+  const landed = fs.readFileSync(path.join(agentHome, upName));
+  ok(Buffer.compare(landed, upData) === 0, `upload arrived intact on the client (${(upData.length / 1048576).toFixed(2)} MB)`);
+  await page.setInputFiles('#fp-input', { name: upName, mimeType: 'application/octet-stream', buffer: Buffer.from('second copy') });
+  await page.waitForSelector(`#fp-transfers .xfer:has-text("${upName.replace('.bin', ' (1).bin')}")`, { timeout: 15000 });
+  ok(fs.existsSync(path.join(agentHome, 'tool-from-technician (1).bin')), 'existing files are never overwritten (saved as "name (1)")');
+  const row = page.locator('#fp-list .fp-row', { hasText: 'report-from-client.bin' });
+  const [dl] = await Promise.all([page.waitForEvent('download', { timeout: 30000 }), row.locator('button[data-dl]').click()]);
+  const got = fs.readFileSync(await dl.path());
+  ok(Buffer.compare(got, fs.readFileSync(path.join(agentHome, 'report-from-client.bin'))) === 0 && dl.suggestedFilename() === 'report-from-client.bin',
+    `download arrived intact in the technician's browser (${(got.length / 1024).toFixed(0)} KB)`);
+  await page.locator('#fp-list .fp-row.dir .nm').first().click().catch(() => {});
+  await page.screenshot({ path: `${SHOTS}/06b-files.png` });
   await page.click('#vw-close');
 
   step('Attended session: client denies, then allows');
@@ -193,7 +216,7 @@ try {
   await page.waitForSelector('#a-rows tr');
   await page.screenshot({ path: `${SHOTS}/10-audit.png` });
   const actions = await page.$$eval('#a-rows code', (els) => els.map((e) => e.textContent));
-  for (const a of ['mfa.enrolled', 'installer.created', 'agent.enrolled', 'session.view_start', 'session.control_on', 'session.consent_denied', 'session.consent_granted', 'join.rejected'])
+  for (const a of ['file.uploaded', 'file.downloaded', 'mfa.enrolled', 'installer.created', 'agent.enrolled', 'session.view_start', 'session.control_on', 'session.consent_denied', 'session.consent_granted', 'join.rejected'])
     ok(actions.includes(a), `audit has ${a}`);
 
   console.log(`\nALL PASSED. Screenshots in ${SHOTS}`);
