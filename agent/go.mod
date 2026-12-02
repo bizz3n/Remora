@@ -1,4 +1,4 @@
-module helmdesk/agent
+module remora/agent
 
 go 1.26.0
 
@@ -13,4 +13,5 @@ require (
 	github.com/gen2brain/shm v0.1.0 // indirect
 	github.com/godbus/dbus/v5 v5.1.0 // indirect
 	github.com/lxn/win v0.0.0-20210218163916-a377121e959e // indirect
+	golang.org/x/image v0.48.0 // indirect
 )

@@ -2,7 +2,7 @@
 // Proves login + 2FA, installer download + enrollment, live screen view, real mouse and
 // keyboard injection, attended consent (deny and allow), and the audit log.
 //
-// Run as root (the installer writes /opt/helmdesk and /etc/helmdesk):
+// Run as root (the installer writes /opt/remora and /etc/remora):
 //   node test/e2e.mjs [screenshot-dir]
 import { spawn, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -13,7 +13,7 @@ const { chromium } = createRequire(import.meta.url)('playwright');
 import { totpAt } from '../server/src/auth.js';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
-const SHOTS = process.argv[2] || path.join(os.tmpdir(), 'helmdesk-shots');
+const SHOTS = process.argv[2] || path.join(os.tmpdir(), 'remora-shots');
 const PORT = 18080, BASE = `http://localhost:${PORT}`, DISPLAY = ':99';
 const ADMIN_PW = 'correct-horse-battery';
 fs.mkdirSync(SHOTS, { recursive: true });
@@ -55,6 +55,12 @@ try {
   const ctx = await browser.newContext({ viewport: { width: 1360, height: 860 } });
   const page = await ctx.newPage();
   page.on('pageerror', (e) => console.log('  page error:', e.message));
+  // Count screen data received by the technician's browser.
+  const net = { bytes: 0, frames: 0, sizes: [] };
+  page.on('websocket', (ws) => ws.on('framereceived', (f) => {
+    if (typeof f.payload !== 'string') { net.bytes += f.payload.length; net.frames++; net.sizes.push(f.payload.length); }
+  }));
+  const resetNet = () => { net.bytes = 0; net.frames = 0; net.sizes = []; };
 
   step('Sign in and enroll 2FA');
   await page.goto(BASE);
@@ -77,26 +83,31 @@ try {
   await page.waitForSelector('#new-installer:not(.hidden) .dl');
   await page.screenshot({ path: `${SHOTS}/03-installer.png`, fullPage: true });
   const cmd = await page.locator('#new-installer input[readonly]').first().inputValue();
-  const url = cmd.match(/curl -fsSLo helmdesk-agent "([^"]+)"/)[1];
+  const url = cmd.match(/curl -fsSLo remora-agent "([^"]+)"/)[1];
   const token = cmd.match(/--token "([^"]+)"/)[1];
-  const bin = path.join(os.tmpdir(), 'helmdesk-agent-dl');
+  const bin = path.join(os.tmpdir(), 'remora-agent-dl');
   fs.writeFileSync(bin, Buffer.from(await (await fetch(url)).arrayBuffer()), { mode: 0o755 });
   console.log(execFileSync(bin, ['install', '--server', BASE, '--token', token, '--insecure']).toString().trim());
-  ok(fs.existsSync('/etc/helmdesk/agent.json') && fs.existsSync('/etc/xdg/autostart/helmdesk-agent.desktop'), 'installed config + autostart entry');
+  ok(fs.existsSync('/etc/remora/agent.json') && fs.existsSync('/etc/xdg/autostart/remora-agent.desktop'), 'installed config + autostart entry');
   const reuse = await fetch(BASE + '/api/agent/enroll', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token, hostname: 'x' }) });
   ok(reuse.status === 403, 'single-use install token cannot be reused');
-  run('/opt/helmdesk/helmdesk-agent', ['run', '--insecure'], { env: { ...process.env, DISPLAY, HOME: fs.mkdtempSync(path.join(os.tmpdir(), 'hd-home-')) } });
+  run('/opt/remora/remora-agent', ['run', '--insecure'], { env: { ...process.env, DISPLAY, HOME: fs.mkdtempSync(path.join(os.tmpdir(), 'hd-home-')) } });
 
   step('See the computer online and connect');
   await page.click('[data-tab=machines]');
   await page.waitForSelector('#m-rows .dot.on');
   await page.screenshot({ path: `${SHOTS}/04-computers.png` });
   ok(true, 'machine shows online in Acme Corp');
+  resetNet();
   await page.click('#m-rows button[data-act=connect]');
   await waitFor(() => page.evaluate(() => document.querySelector('#vw-canvas').width > 100), 'first frame');
   await sleep(800);
   await page.screenshot({ path: `${SHOTS}/05-viewer.png` });
   ok(true, 'live screen received from real X11 capture');
+  const keyframe = net.sizes[0];
+  console.log(`    first full picture: ${(keyframe / 1024).toFixed(1)} KB (1280x800, balanced)`);
+  await sleep(1500); resetNet(); await sleep(3000);
+  ok(net.bytes < 2000, `idle screen sends almost nothing (${net.bytes} bytes in 3 s)`);
 
   step('Control: click into the text box and type');
   await page.check('#vw-control');
@@ -106,17 +117,33 @@ try {
     return { x: window.screenX + r.x + 40, y: window.screenY + (window.outerHeight - window.innerHeight) + r.y + 30 };
   });
   const cb = await page.locator('#vw-canvas').boundingBox();
+  resetNet();
   await page.mouse.click(cb.x + (box.x / 1280) * cb.width, cb.y + (box.y / 800) * cb.height);
   // (keyboard.type doesn't hold Shift for capitals, so press Shift explicitly like a person would)
   await page.keyboard.press('Shift+KeyH');
-  await page.keyboard.type('ello from helmdesk');
+  await page.keyboard.type('ello from remora');
   await page.keyboard.press('Shift+Digit1');
   await page.keyboard.press('Enter');
   await page.keyboard.type('line 2');
   await waitFor(async () => (await tpage.inputValue('#t')).includes('line 2'), 'typed text', 8000);
   const typed = await tpage.inputValue('#t');
-  ok(typed === 'Hello from helmdesk!\nline 2', `text arrived on the client exactly: ${JSON.stringify(typed)}`);
+  ok(typed === 'Hello from remora!\nline 2', `text arrived on the client exactly: ${JSON.stringify(typed)}`);
   ok(Number(await tpage.textContent('#c')) >= 1, 'mouse click arrived on the client');
+  await sleep(500);
+  const typingKB = net.bytes / 1024, wholeKB = (net.frames * keyframe) / 1024;
+  console.log(`    typing ${typed.length} characters: ${net.frames} updates, ${typingKB.toFixed(1)} KB sent ` +
+    `(whole-screen frames would have been about ${wholeKB.toFixed(0)} KB)`);
+  ok(typingKB < wholeKB / 4, 'changed-area updates use far less data than whole frames');
+
+  step('Quality presets');
+  for (const preset of ['minimal', 'low', 'high']) {
+    resetNet();
+    await page.selectOption('#vw-quality', preset);
+    await waitFor(() => net.frames > 0 && (page.textContent('#vw-stats').then((t) => t.includes(preset))), `${preset} applied`, 8000);
+    console.log(`    ${preset}: full picture ${(net.sizes[0] / 1024).toFixed(1)} KB`);
+  }
+  await page.selectOption('#vw-quality', 'auto');
+  ok(true, 'quality presets switch live and show in the viewer');
   await sleep(700);
   await page.screenshot({ path: `${SHOTS}/06-viewer-control.png` });
   await page.click('#vw-close');
@@ -134,7 +161,7 @@ try {
   await join.screenshot({ path: `${SHOTS}/08-client-join.png` });
   await join.close();
 
-  const agentBin = path.join(ROOT, 'agent/dist/helmdesk-agent-linux-amd64');
+  const agentBin = path.join(ROOT, 'agent/dist/remora-agent-linux-amd64');
   // No dialog tool and no terminal: the prompt cannot be answered, so it counts as Deny.
   run(agentBin, ['--server', BASE, '--code', code1, '--demo', '--insecure']);
   await page.click('[data-tab=machines]');
@@ -177,6 +204,6 @@ try {
 } finally {
   await browser?.close(); await target?.close();
   for (const p of procs) p.kill();
-  try { execFileSync('/opt/helmdesk/helmdesk-agent', ['uninstall']); } catch {}
+  try { execFileSync('/opt/remora/remora-agent', ['uninstall']); } catch {}
   setTimeout(() => process.exit(), 300);
 }

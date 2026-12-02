@@ -1,12 +1,12 @@
-// HelmDesk agent: connects a computer to a HelmDesk server so technicians can view and
+// Remora agent: connects a computer to a Remora server so technicians can view and
 // control it from the browser.
 //
 // Usage:
 //
-//	helmdesk-agent install --server https://support.example.com --token <install token>
-//	helmdesk-agent run                  (used by the autostart entry after install)
-//	helmdesk-agent uninstall
-//	helmdesk-agent --server URL --code 123456   (one-time attended support session)
+//	remora-agent install --server https://support.example.com --token <install token>
+//	remora-agent run                  (used by the autostart entry after install)
+//	remora-agent uninstall
+//	remora-agent --server URL --code 123456   (one-time attended support session)
 //
 // On Windows the server appends {server, code | installToken} to the .exe, so a
 // double-click is enough.
@@ -23,7 +23,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/user"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -83,8 +82,12 @@ func main() {
 		fatalIf(uninstall())
 	case cmd == "run":
 		runUnattended()
+	case cmd == "service": // Windows: started by the service manager
+		runService()
+	case cmd == "session": // Windows: helper launched by the service into the console session
+		runSessionHelper()
 	case cmd == "version":
-		fmt.Println("helmdesk-agent", version, runtime.GOOS, runtime.GOARCH)
+		fmt.Println("remora-agent", version, runtime.GOOS, runtime.GOARCH)
 	case cmd == "" && (*flagCode != "" || (emb != nil && emb.Code != "")):
 		code := *flagCode
 		if code == "" {
@@ -93,6 +96,10 @@ func main() {
 		runAttended(*flagServer, code)
 	case cmd == "":
 		if cfg, err := loadConfig(); err == nil && cfg.ID != "" {
+			if runtime.GOOS == "windows" { // the service runs the agent; don't start a second copy
+				showError("Remora is installed and running as a Windows service. Nothing else to do.")
+				return
+			}
 			runUnattended()
 			return
 		}
@@ -129,7 +136,7 @@ func readEmbedded() *Embedded {
 		return nil
 	}
 	tail := make([]byte, 12)
-	if _, err := f.ReadAt(tail, st.Size()-12); err != nil || string(tail[4:]) != "HDCFG001" {
+	if _, err := f.ReadAt(tail, st.Size()-12); err != nil || string(tail[4:]) != "RMCFG001" {
 		return nil
 	}
 	n := int64(tail[0]) | int64(tail[1])<<8 | int64(tail[2])<<16 | int64(tail[3])<<24
@@ -179,10 +186,7 @@ func checkServer(server string) (*url.URL, error) {
 
 func hostInfo() (hostname, osName, username string) {
 	hostname, _ = os.Hostname()
-	if u, err := user.Current(); err == nil {
-		username = u.Username
-	}
-	return hostname, osDescription(), username
+	return hostname, osDescription(), consoleUserName()
 }
 
 // enroll exchanges an install token for a machine id and key.
@@ -223,6 +227,8 @@ type session struct {
 	streamC *sync.Cond
 	closed  bool
 	attend  bool
+	autoQ   bool // quality chosen automatically
+	level   int  // quality level when not automatic
 }
 
 func (s *session) send(v any) error {
@@ -262,7 +268,8 @@ func serve(ws *websocket.Conn, hello map[string]any, attended bool) (fatal bool,
 		return false, err
 	}
 	defer scr.Close()
-	s := &session{ws: ws, scr: scr, in: newInput(scr), ackCh: make(chan struct{}, 1), keyCh: make(chan struct{}, 1), attend: attended}
+	s := &session{ws: ws, scr: scr, in: newInput(scr), ackCh: make(chan struct{}, 1), keyCh: make(chan struct{}, 1), attend: attended,
+		autoQ: true, level: levelIndex("balanced")}
 	s.streamC = sync.NewCond(&s.mu)
 	defer s.in.ReleaseAll()
 
@@ -345,15 +352,36 @@ func serve(ws *websocket.Conn, hello map[string]any, attended bool) (fatal bool,
 				names = append(names, fmt.Sprint(n))
 			}
 			viewersChanged(names)
+		case "quality":
+			p, _ := m["preset"].(string)
+			s.mu.Lock()
+			if p == "auto" {
+				s.autoQ = true
+			} else if i := levelIndex(p); i >= 0 {
+				s.autoQ, s.level = false, i
+			}
+			s.mu.Unlock()
+			select { // apply right away with a fresh keyframe
+			case s.keyCh <- struct{}{}:
+			default:
+			}
 		case "input":
 			s.in.Handle(m)
 		case "combo":
 			c, _ := m["combo"].(string)
-			s.in.Combo(c)
+			if c == "cad" {
+				requestFromService("SAS") // only a service may send Ctrl+Alt+Del
+			} else {
+				s.in.Combo(c)
+			}
 		case "uninstall":
 			log.Println("server asked to uninstall")
 			if !attended {
-				uninstall()
+				if inServiceHelper {
+					requestFromService("UNINSTALL")
+				} else {
+					uninstall()
+				}
 			}
 			return true, errors.New("removed by server")
 		}
@@ -361,16 +389,23 @@ func serve(ws *websocket.Conn, hello map[string]any, attended bool) (fatal bool,
 }
 
 // streamLoop captures and sends frames while at least one viewer is watching.
+// One frame is in flight at a time: the server acks a frame only once every viewer has
+// received it, so a slow link lowers the frame rate instead of building up lag, and in
+// auto mode the time to that ack picks the quality level.
 func (s *session) streamLoop() {
-	var lastHash uint32
 	const minInterval = 66 * time.Millisecond // ~15 fps max
+	enc := newEncoder()
+	slow, fast := 0, 0
+	reported := ""
 	for {
 		s.mu.Lock()
 		for !s.stream && !s.closed {
 			s.streamC.Wait()
-			lastHash = 0
+			enc.prev = nil // next frame is a keyframe
+			reported = ""
 		}
 		closed := s.closed
+		auto, want := s.autoQ, s.level
 		s.mu.Unlock()
 		if closed {
 			return
@@ -382,7 +417,10 @@ func (s *session) streamLoop() {
 			force = true
 		default:
 		}
-		frame, w, h, hash, err := s.scr.Capture()
+		if !auto && want != enc.level {
+			enc.setLevel(want)
+		}
+		frame, w, h, _, err := s.scr.Capture()
 		if err != nil {
 			log.Println("capture:", err)
 			time.Sleep(time.Second)
@@ -392,26 +430,50 @@ func (s *session) streamLoop() {
 			s.send(map[string]any{"type": "info", "width": w, "height": h})
 			force = true
 		}
-		if hash == lastHash && !force {
-			time.Sleep(100 * time.Millisecond)
+		msg := enc.encode(frame, force)
+		if msg == nil {
+			time.Sleep(50 * time.Millisecond)
 			continue
 		}
-		lastHash = hash
-		jpg, err := encodeJPEG(frame)
-		if err != nil {
-			continue
+		if r := fmt.Sprint(enc.level, auto); r != reported { // tell viewers the current level
+			s.reportQuality(enc.level, auto)
+			reported = r
 		}
-		// Drain a stale ack, send, then wait for the server's ack (one frame in flight).
-		select {
+		select { // drop a stale ack
 		case <-s.ackCh:
 		default:
 		}
-		if s.sendBinary(jpg) != nil {
+		sent := time.Now()
+		if s.sendBinary(msg) != nil {
 			return
 		}
+		acked := true
 		select {
 		case <-s.ackCh:
-		case <-time.After(5 * time.Second):
+		case <-time.After(10 * time.Second):
+			acked = false
+		}
+		rtt := time.Since(sent)
+
+		if auto {
+			// Seconds per KB tells us roughly how fast the path to the viewers is.
+			switch {
+			case !acked || rtt > 700*time.Millisecond || (len(msg) > 20000 && rtt > 350*time.Millisecond):
+				slow++
+				fast = 0
+			case rtt < 120*time.Millisecond:
+				fast++
+				slow = 0
+			default:
+				slow, fast = 0, 0
+			}
+			if slow >= 2 && enc.level < len(levels)-1 {
+				enc.setLevel(enc.level + 1)
+				slow = 0
+			} else if fast >= 25 && enc.level > 0 && len(msg) > 2000 {
+				enc.setLevel(enc.level - 1)
+				fast = 0
+			}
 		}
 		if d := time.Since(start); d < minInterval {
 			time.Sleep(minInterval - d)
@@ -419,8 +481,16 @@ func (s *session) streamLoop() {
 	}
 }
 
+func (s *session) reportQuality(level int, auto bool) {
+	s.send(map[string]any{"type": "quality", "level": levels[level].Name, "auto": auto})
+}
+
 func runUnattended() {
 	setupLogFile("agent.log")
+	unattendedLoop()
+}
+
+func unattendedLoop() {
 	backoff := time.Second
 	for {
 		cfg, err := loadConfig()

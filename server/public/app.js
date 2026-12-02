@@ -1,4 +1,4 @@
-// HelmDesk technician dashboard
+// Remora technician dashboard
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -190,7 +190,7 @@ formHandler($('#f-installer'), async (d) => {
   box.classList.remove('hidden');
   const items = Object.entries(r.links).map(([t, url]) => {
     const win = t.startsWith('windows');
-    const cmd = `curl -fsSLo helmdesk-agent "${url}" && chmod +x helmdesk-agent && sudo ./helmdesk-agent install --server "${r.server}" --token "${r.token}" && rm helmdesk-agent`;
+    const cmd = `curl -fsSLo remora-agent "${url}" && chmod +x remora-agent && sudo ./remora-agent install --server "${r.server}" --token "${r.token}" && rm remora-agent`;
     return `<div class="dl"><b>${esc(TARGET_NAMES[t] || t)}</b>
       ${win ? `<p class="small">Download and run on the computer (it asks for admin rights once):</p><a class="button primary" href="${esc(url)}">Download installer</a>`
             : `<p class="small">Run in a terminal on the computer:</p><div class="row"><input readonly value="${esc(cmd)}"><button class="ghost" data-copy="${esc(cmd)}">Copy</button></div>`}</div>`;
@@ -258,26 +258,46 @@ function openViewer(m) {
   const canvas = $('#vw-canvas'), ctx = canvas.getContext('2d');
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
   const ws = new WebSocket(`${proto}://${location.host}/ws/view?machine=${encodeURIComponent(m.id)}`);
-  ws.binaryType = 'blob';
-  vw = { ws, m, control: false, fit: true, pending: null };
+  ws.binaryType = 'arraybuffer';
+  vw = { ws, m, control: false, fit: true, bytes: 0, frames: 0, quality: null };
   setStatus('Connecting…');
+  $('#vw-quality').value = 'auto';
+  $('#vw-stats').textContent = '';
+  const statsTimer = setInterval(() => {
+    if (vw?.ws !== ws) return clearInterval(statsTimer);
+    const kbps = Math.round((vw.bytes * 8) / 1000);
+    const q = vw.quality ? ` · ${vw.quality.level}${vw.quality.auto ? ' (auto)' : ''}` : '';
+    $('#vw-stats').textContent = `${kbps >= 1000 ? (kbps / 1000).toFixed(1) + ' Mbps' : kbps + ' kbps'} · ${vw.frames} fps${q}`;
+    vw.bytes = 0; vw.frames = 0;
+  }, 1000);
 
-  let drawing = false, nextBlob = null;
-  async function draw(blob) {
-    if (drawing) { nextBlob = blob; return; }
-    drawing = true;
-    try {
-      const bmp = await createImageBitmap(blob);
-      if (canvas.width !== bmp.width || canvas.height !== bmp.height) { canvas.width = bmp.width; canvas.height = bmp.height; layout(); }
-      ctx.drawImage(bmp, 0, 0); bmp.close();
+  // Frames: 'R' v1 | w u16 | h u16 | flags u8 | count u16 | count x (x,y,w,h u16, len u32, JPEG)
+  let queue = Promise.resolve();
+  function onFrame(buf) {
+    vw.bytes += buf.byteLength; vw.frames++;
+    const dv = new DataView(buf);
+    if (dv.getUint8(0) !== 0x52) return;
+    const fw = dv.getUint16(2, true), fh = dv.getUint16(4, true), count = dv.getUint16(7, true);
+    const tiles = [];
+    let o = 9;
+    for (let i = 0; i < count; i++) {
+      const x = dv.getUint16(o, true), y = dv.getUint16(o + 2, true), len = dv.getUint32(o + 8, true);
+      tiles.push({ x, y, blob: new Blob([new Uint8Array(buf, o + 12, len)], { type: 'image/jpeg' }) });
+      o += 12 + len;
+    }
+    // Decode in parallel, draw in order so patches never land on a stale picture.
+    const bitmaps = tiles.map((t) => createImageBitmap(t.blob).catch(() => null));
+    queue = queue.then(async () => {
+      const bmps = await Promise.all(bitmaps);
+      if (canvas.width !== fw || canvas.height !== fh) { canvas.width = fw; canvas.height = fh; layout(); }
+      bmps.forEach((b, i) => { if (b) { ctx.drawImage(b, tiles[i].x, tiles[i].y); b.close(); } });
       $('#vw-msg').textContent = '';
-    } catch {}
-    drawing = false;
-    if (nextBlob) { const b = nextBlob; nextBlob = null; draw(b); }
+    });
   }
   ws.onmessage = (e) => {
-    if (typeof e.data !== 'string') return draw(e.data);
+    if (typeof e.data !== 'string') return onFrame(e.data);
     const msg = JSON.parse(e.data);
+    if (msg.type === 'quality') vw.quality = msg;
     if (msg.type === 'status') {
       if (msg.state === 'waiting-consent') { setStatus('Waiting for client', 'amber'); $('#vw-msg').textContent = 'Waiting for the client to click Allow on their screen…'; }
       if (msg.state === 'live') { vw.control = !!msg.control; $('#vw-control').checked = vw.control; setStatus(vw.control ? 'Controlling' : 'Viewing', 'green'); }
@@ -302,6 +322,7 @@ const vsend = (o) => vw?.ws.readyState === 1 && vw.ws.send(JSON.stringify(o));
 $('#vw-close').addEventListener('click', closeViewer);
 $('#vw-fit').addEventListener('click', () => { if (vw) { vw.fit = !vw.fit; $('#vw-fit').textContent = vw.fit ? 'Fit' : 'Actual size'; layout(); } });
 $('#vw-full').addEventListener('click', () => $('#v-viewer').requestFullscreen?.());
+$('#vw-quality').addEventListener('change', (e) => { vsend({ type: 'quality', preset: e.target.value }); $('#vw-stage').focus(); });
 $('#vw-control').addEventListener('change', (e) => { vsend({ type: 'control', on: e.target.checked }); $('#vw-stage').focus(); });
 $('#vw-combo').addEventListener('change', (e) => { if (e.target.value) vsend({ type: 'key-combo', combo: e.target.value }); e.target.value = ''; $('#vw-stage').focus(); });
 $('#vw-paste').addEventListener('click', guard(async () => {
