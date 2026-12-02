@@ -317,3 +317,23 @@ func removeService() {
 		s.Close()
 	}
 }
+
+// userHomeDir is the signed-in console user's profile folder. The service helper runs as
+// SYSTEM, so it looks up the console user's token; at the sign-in screen it falls back to
+// the shared Public folder.
+func userHomeDir() string {
+	if inServiceHelper {
+		var tok windows.Token
+		if err := windows.WTSQueryUserToken(windows.WTSGetActiveConsoleSessionId(), &tok); err == nil {
+			defer tok.Close()
+			if d, err := tok.GetUserProfileDirectory(); err == nil {
+				return d
+			}
+		}
+		return filepath.Join(os.Getenv("SystemDrive")+`\`, "Users", "Public")
+	}
+	if h, err := os.UserHomeDir(); err == nil {
+		return h
+	}
+	return `C:\`
+}

@@ -88,6 +88,23 @@ how long the link is valid → Create installer.
 the link (or the 6 digit code for `https://your-server/join`). They download and run the
 app, then click **Allow** when it asks. Codes work once and expire after 30 minutes.
 
+## Multiple monitors
+
+When the remote computer has more than one monitor, the viewer shows a monitor picker:
+**Monitor 1**, **Monitor 2**, and so on, or **All screens** side by side. Mouse clicks land on
+the right monitor in every view, including with different display scaling per monitor
+(Windows per-monitor DPI awareness).
+
+## File transfer
+
+In the viewer, click **Files** to browse the remote computer's folders. Click **Download**
+next to a file to save it to your computer, or use **Upload files here** (or drag and drop)
+to send files to the folder you're looking at. Uploads never overwrite: an existing name is
+saved as `name (1)`. Files move in 48 KB chunks with a small sending window, so a big
+transfer doesn't freeze the screen view on a slow link. Every transfer is in the audit log
+with the path and size. On Windows the agent runs as SYSTEM, so the technician can reach
+every folder. That's the same power as controlling the desktop.
+
 ## Test
 
 ```bash
@@ -103,7 +120,7 @@ install tokens and support codes can't be reused, and checks the audit log.
 
 - **Video** is JPEG frames over WebSocket through the server (works through any firewall;
   uses more bandwidth than video codecs). WebRTC is the planned upgrade.
-- **Primary monitor only.** No clipboard sync, file transfer or chat yet.
+- No clipboard sync or chat yet.
 - **Windows:** the service shows the physical console session. Remote Desktop (RDP)
   sessions on servers aren't shown yet. Not yet tested on a real Windows PC.
 - **macOS:** needs to be built on a Mac, and should be signed and notarized with an Apple

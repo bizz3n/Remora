@@ -126,6 +126,7 @@
       <span id="vw-status" class="pill"></span>
       <span class="spacer"></span>
       <span id="vw-stats" class="small muted" title="Data received and frames per second"></span>
+      <select id="vw-display" class="hidden" title="Which monitor to show"></select>
       <select id="vw-quality" title="Picture quality. Auto adjusts to the connection.">
         <option value="auto">Quality: Auto</option><option value="high">High</option><option value="balanced">Balanced</option>
         <option value="low">Low bandwidth</option><option value="minimal">Minimal (grayscale)</option>
@@ -133,10 +134,31 @@
       <label class="chk"><input type="checkbox" id="vw-control"> Control mouse and keyboard</label>
       <select id="vw-combo"><option value="">Send keys…</option><option value="cad">Ctrl+Alt+Del (Windows service agent)</option><option value="win">Windows / Start key</option><option value="alttab">Alt+Tab</option><option value="taskmgr">Ctrl+Shift+Esc</option></select>
       <button class="ghost" id="vw-paste" title="Type the text from your clipboard on the remote computer">Type clipboard</button>
+      <button class="ghost" id="vw-files-btn">Files</button>
       <button class="ghost" id="vw-fit">Fit</button>
       <button class="ghost" id="vw-full">Full screen</button>
     </header>
-    <div id="vw-stage" tabindex="0"><canvas id="vw-canvas"></canvas><div id="vw-msg"></div></div>
+    <div class="vw-body">
+      <div id="vw-stage" tabindex="0"><canvas id="vw-canvas"></canvas><div id="vw-msg"></div></div>
+      <aside id="vw-files" class="hidden">
+        <div class="fp-head">
+          <strong>Files on remote computer</strong>
+          <button class="ghost" id="fp-close" title="Close">✕</button>
+        </div>
+        <div class="row fp-nav">
+          <button class="ghost" id="fp-up" title="Up one folder">↑</button>
+          <input id="fp-path" spellcheck="false" aria-label="Folder path">
+          <button class="ghost" id="fp-go">Go</button>
+        </div>
+        <div id="fp-list" class="fp-list"></div>
+        <div class="fp-foot">
+          <button class="primary" id="fp-upload">Upload files here…</button>
+          <input type="file" id="fp-input" multiple hidden>
+          <p class="small muted">Or drop files onto this panel.</p>
+          <div id="fp-transfers"></div>
+        </div>
+      </aside>
+    </div>
   </section>
 
   <dialog id="dlg"><form method="dialog" id="dlg-form"></form></dialog>

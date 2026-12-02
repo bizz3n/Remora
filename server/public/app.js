@@ -262,6 +262,9 @@ function openViewer(m) {
   vw = { ws, m, control: false, fit: true, bytes: 0, frames: 0, quality: null };
   setStatus('Connecting…');
   $('#vw-quality').value = 'auto';
+  $('#vw-display').classList.add('hidden');
+  fp = { path: '', parent: '', entries: [] }; transfers.clear(); renderTransfers();
+  $('#vw-files').classList.add('hidden');
   $('#vw-stats').textContent = '';
   const statsTimer = setInterval(() => {
     if (vw?.ws !== ws) return clearInterval(statsTimer);
@@ -295,9 +298,11 @@ function openViewer(m) {
     });
   }
   ws.onmessage = (e) => {
-    if (typeof e.data !== 'string') return onFrame(e.data);
+    if (typeof e.data !== 'string') return new Uint8Array(e.data)[0] === 0x46 ? onFileChunk(e.data) : onFrame(e.data);
     const msg = JSON.parse(e.data);
     if (msg.type === 'quality') vw.quality = msg;
+    if (msg.type === 'displays') renderDisplays(msg);
+    if (msg.type.startsWith('fs-') || msg.type.startsWith('file-')) return onFileMessage(msg);
     if (msg.type === 'status') {
       if (msg.state === 'waiting-consent') { setStatus('Waiting for client', 'amber'); $('#vw-msg').textContent = 'Waiting for the client to click Allow on their screen…'; }
       if (msg.state === 'live') { vw.control = !!msg.control; $('#vw-control').checked = vw.control; setStatus(vw.control ? 'Controlling' : 'Viewing', 'green'); }
@@ -308,6 +313,130 @@ function openViewer(m) {
   ws.onclose = () => { if (vw?.ws === ws && !/Declined|Offline/.test($('#vw-status').textContent)) { setStatus('Disconnected', 'red'); } };
   $('#vw-stage').focus();
 }
+// ---------- file transfer ----------
+const fmtSize = (n) => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : n < 1073741824 ? `${(n / 1048576).toFixed(1)} MB` : `${(n / 1073741824).toFixed(2)} GB`;
+const transfers = new Map(); // id -> transfer
+let fp = { path: '', parent: '', entries: [] };
+const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'[b % 62]).join('');
+const FILE_WINDOW = 6, CHUNK = 48 * 1024;
+
+function openFiles(show = true) {
+  $('#vw-files').classList.toggle('hidden', !show);
+  if (show && !fp.loaded) listDir('');
+}
+function listDir(path) { vsend({ type: 'fs-list', path }); $('#fp-list').innerHTML = '<p class="muted small fp-note">Loading…</p>'; }
+function renderFiles() {
+  $('#fp-path').value = fp.path;
+  $('#fp-up').disabled = !fp.parent;
+  if (fp.error) { $('#fp-list').innerHTML = `<p class="err small fp-row">${esc(fp.error)}</p>`; return; }
+  $('#fp-list').innerHTML = fp.entries.map((e, i) => `<div class="fp-row ${e.dir ? 'dir' : ''}" data-i="${i}">
+    <span>${e.dir ? '📁' : '📄'}</span><span class="nm" title="${esc(e.name)}">${esc(e.name)}</span>
+    ${e.dir ? '' : `<span class="sz">${fmtSize(e.size)}</span><button class="ghost" data-dl="${i}">Download</button>`}</div>`).join('')
+    || '<p class="muted small fp-note">This folder is empty.</p>';
+}
+function joinPath(dir, name) {
+  if (dir === '/' || dir === '') return name;
+  const sep = dir.includes('\\') || /^[A-Za-z]:/.test(dir) ? '\\' : '/';
+  return dir.endsWith(sep) ? dir + name : dir + sep + name;
+}
+function renderTransfers() {
+  $('#fp-transfers').innerHTML = [...transfers.values()].slice(-6).reverse().map((t) => {
+    const pct = t.size ? Math.round((t.done / t.size) * 100) : (t.state === 'done' ? 100 : 0);
+    const label = t.state === 'error' ? `Failed: ${esc(t.error)}` : t.state === 'done' ? (t.dir === 'up' ? `Saved to ${esc(t.path || '')}` : 'Downloaded') : `${pct}% of ${fmtSize(t.size)}`;
+    return `<div class="xfer ${t.state === 'error' ? 'err' : ''}">${t.dir === 'up' ? '⬆' : '⬇'} <b>${esc(t.name)}</b> · ${label}
+      ${t.state === 'active' ? `<button class="link" data-cancel-x="${t.id}">Cancel</button>` : ''}<div class="bar"><i data-pct="${pct}"></i></div></div>`;
+  }).join('');
+  $$('#fp-transfers .bar i').forEach((el) => { el.style.width = el.dataset.pct + '%'; }); // CSP blocks inline style attributes
+}
+function onFileMessage(msg) {
+  if (msg.type === 'fs-list-result') {
+    fp = { path: msg.path, parent: msg.parent || '', entries: msg.entries || [], error: msg.error, loaded: true };
+    return renderFiles();
+  }
+  const t = transfers.get(msg.id); if (!t) return;
+  if (msg.type === 'file-meta') { t.size = msg.size; t.name = msg.name; }
+  if (msg.type === 'file-ack') { if (msg.path) t.path = msg.path; t.acked = msg.n; pumpUpload(t); }
+  if (msg.type === 'file-error') { t.state = 'error'; t.error = msg.message; }
+  if (msg.type === 'file-done') {
+    t.state = 'done';
+    if (msg.path) t.path = msg.path;
+    if (t.dir === 'down') {
+      const url = URL.createObjectURL(new Blob(t.chunks));
+      const a = Object.assign(document.createElement('a'), { href: url, download: t.name });
+      document.body.append(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      t.chunks = null;
+    } else if (fp.path) listDir(fp.path);
+  }
+  renderTransfers();
+}
+function onFileChunk(buf) {
+  const id = new TextDecoder().decode(new Uint8Array(buf, 1, 8));
+  const t = transfers.get(id); if (!t || t.dir !== 'down') return;
+  t.chunks.push(new Uint8Array(buf, 9)); t.done += buf.byteLength - 9; t.n++;
+  vsend({ type: 'file-ack', id, n: t.n });
+  renderTransfers();
+}
+function download(path, name, size) {
+  const t = { id: newId(), dir: 'down', name, size, done: 0, n: 0, chunks: [], state: 'active' };
+  transfers.set(t.id, t);
+  vsend({ type: 'file-get', id: t.id, path });
+  renderTransfers();
+}
+function upload(file) {
+  const t = { id: newId(), dir: 'up', name: file.name, size: file.size, file, done: 0, sent: 0, acked: -1, state: 'active', sending: false };
+  transfers.set(t.id, t);
+  vsend({ type: 'file-put', id: t.id, dir: fp.path, name: file.name, size: file.size });
+  renderTransfers();
+}
+async function pumpUpload(t) {
+  if (t.sending || t.state !== 'active') return;
+  t.sending = true;
+  try {
+    while (t.state === 'active' && t.sent * CHUNK < t.size && t.sent - Math.max(t.acked, 0) < FILE_WINDOW) {
+      const data = new Uint8Array(await t.file.slice(t.sent * CHUNK, (t.sent + 1) * CHUNK).arrayBuffer());
+      const msg = new Uint8Array(9 + data.length);
+      msg[0] = 0x46; msg.set(new TextEncoder().encode(t.id), 1); msg.set(data, 9);
+      if (vw?.ws.readyState !== 1) break;
+      vw.ws.send(msg);
+      t.sent++; t.done = Math.min(t.size, t.sent * CHUNK);
+    }
+  } finally { t.sending = false; }
+  renderTransfers();
+}
+$('#vw-files-btn').addEventListener('click', () => openFiles($('#vw-files').classList.contains('hidden')));
+$('#fp-close').addEventListener('click', () => openFiles(false));
+$('#fp-up').addEventListener('click', () => fp.parent && listDir(fp.parent));
+$('#fp-go').addEventListener('click', () => listDir($('#fp-path').value));
+$('#fp-path').addEventListener('keydown', (e) => { if (e.key === 'Enter') listDir(e.target.value); });
+$('#fp-list').addEventListener('click', (e) => {
+  const row = e.target.closest('.fp-row'); if (!row) return;
+  const ent = fp.entries[row.dataset.i];
+  if (e.target.dataset.dl !== undefined) return download(joinPath(fp.path, ent.name), ent.name, ent.size);
+  if (ent?.dir && e.target.classList.contains('nm')) listDir(joinPath(fp.path, ent.name));
+});
+$('#fp-upload').addEventListener('click', () => $('#fp-input').click());
+$('#fp-input').addEventListener('change', (e) => { [...e.target.files].forEach(upload); e.target.value = ''; });
+const panel = $('#vw-files');
+panel.addEventListener('dragover', (e) => { e.preventDefault(); panel.classList.add('drop'); });
+panel.addEventListener('dragleave', () => panel.classList.remove('drop'));
+panel.addEventListener('drop', (e) => { e.preventDefault(); panel.classList.remove('drop'); [...e.dataTransfer.files].forEach(upload); });
+$('#fp-transfers').addEventListener('click', (e) => {
+  const id = e.target.dataset.cancelX; if (!id) return;
+  const t = transfers.get(id); t.state = 'error'; t.error = 'cancelled';
+  vsend({ type: 'file-cancel', id }); renderTransfers();
+});
+
+function renderDisplays(msg) {
+  const sel = $('#vw-display');
+  const opts = msg.list.map((d, i) => `<option value="${i}">Monitor ${i + 1} (${d.w}×${d.h})</option>`);
+  if (msg.list.length > 1) opts.push('<option value="-1">All screens</option>');
+  sel.innerHTML = opts.join('');
+  sel.value = String(msg.selected);
+  sel.classList.toggle('hidden', msg.list.length < 2);
+}
+$('#vw-display').addEventListener('change', (e) => { vsend({ type: 'display', index: Number(e.target.value) }); $('#vw-stage').focus(); });
+
 function setStatus(text, color = '') { const s = $('#vw-status'); s.textContent = text; s.className = `pill ${color}`; }
 function closeViewer() {
   if (vw) { vw.ws.close(); vw = null; }

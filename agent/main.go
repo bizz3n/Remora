@@ -227,6 +227,7 @@ type session struct {
 	streamC *sync.Cond
 	closed  bool
 	attend  bool
+	files   *fileManager
 	autoQ   bool // quality chosen automatically
 	level   int  // quality level when not automatic
 }
@@ -271,12 +272,14 @@ func serve(ws *websocket.Conn, hello map[string]any, attended bool) (fatal bool,
 	s := &session{ws: ws, scr: scr, in: newInput(scr), ackCh: make(chan struct{}, 1), keyCh: make(chan struct{}, 1), attend: attended,
 		autoQ: true, level: levelIndex("balanced")}
 	s.streamC = sync.NewCond(&s.mu)
+	s.files = newFileManager(s)
+	defer s.files.closeAll()
 	defer s.in.ReleaseAll()
 
 	if err := s.send(hello); err != nil {
 		return false, err
 	}
-	ws.SetReadLimit(1 << 20)
+	ws.SetReadLimit(4 << 20)
 	go s.streamLoop()
 	go func() { // heartbeat so the server updates "last seen"
 		for {
@@ -298,9 +301,15 @@ func serve(ws *websocket.Conn, hello map[string]any, attended bool) (fatal bool,
 
 	for {
 		ws.SetReadDeadline(time.Now().Add(120 * time.Second))
-		_, data, err := ws.ReadMessage()
+		mt, data, err := ws.ReadMessage()
 		if err != nil {
 			return false, err
+		}
+		if mt == websocket.BinaryMessage {
+			if len(data) > 0 && data[0] == 'F' {
+				s.files.chunk(data)
+			}
+			continue
 		}
 		var m map[string]any
 		if json.Unmarshal(data, &m) != nil {
@@ -365,6 +374,26 @@ func serve(ws *websocket.Conn, hello map[string]any, attended bool) (fatal bool,
 			case s.keyCh <- struct{}{}:
 			default:
 			}
+		case "display":
+			i, _ := m["index"].(float64)
+			s.scr.Select(int(i))
+			s.in.ReleaseAll()
+			s.sendDisplays()
+			select {
+			case s.keyCh <- struct{}{}:
+			default:
+			}
+		case "fs-list":
+			go s.files.list(m)
+		case "file-get":
+			s.files.get(m)
+		case "file-put":
+			s.files.put(m)
+		case "file-ack":
+			s.files.ack(m)
+		case "file-cancel":
+			id, _ := m["id"].(string)
+			s.files.remove(id)
 		case "input":
 			s.in.Handle(m)
 		case "combo":
@@ -404,6 +433,9 @@ func (s *session) streamLoop() {
 			enc.prev = nil // next frame is a keyframe
 			reported = ""
 		}
+		if reported == "" {
+			s.sendDisplays()
+		}
 		closed := s.closed
 		auto, want := s.autoQ, s.level
 		s.mu.Unlock()
@@ -428,6 +460,7 @@ func (s *session) streamLoop() {
 		}
 		if s.scr.SizeChanged(w, h) {
 			s.send(map[string]any{"type": "info", "width": w, "height": h})
+			s.sendDisplays()
 			force = true
 		}
 		msg := enc.encode(frame, force)
@@ -479,6 +512,16 @@ func (s *session) streamLoop() {
 			time.Sleep(minInterval - d)
 		}
 	}
+}
+
+// sendDisplays tells viewers which monitors exist and which one is shown.
+func (s *session) sendDisplays() {
+	ds := s.scr.Displays()
+	list := make([]map[string]int, len(ds))
+	for i, d := range ds {
+		list[i] = map[string]int{"x": d.Min.X, "y": d.Min.Y, "w": d.Dx(), "h": d.Dy()}
+	}
+	s.send(map[string]any{"type": "displays", "list": list, "selected": s.scr.Selected()})
 }
 
 func (s *session) reportQuality(level int, auto bool) {
