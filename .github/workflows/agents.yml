@@ -25,7 +25,7 @@ jobs:
 
   macos:
     # macOS agents need cgo against Apple's frameworks, so they build on a Mac runner.
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
