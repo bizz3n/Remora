@@ -86,6 +86,8 @@ func main() {
 		runService()
 	case cmd == "session": // Windows: helper launched by the service into the console session
 		runSessionHelper()
+	case cmd == "tray": // Windows: status icon by the clock, started by the service for the signed-in user
+		runTray()
 	case cmd == "version":
 		fmt.Println("remora-agent", version, runtime.GOOS, runtime.GOARCH)
 	case cmd == "" && (*flagCode != "" || (emb != nil && emb.Code != "")):
@@ -318,12 +320,18 @@ func serve(ws *websocket.Conn, hello map[string]any, attended bool) (fatal bool,
 		switch m["type"] {
 		case "welcome":
 			log.Printf("connected as %v", m["id"])
+			if !attended {
+				setStatus("connected", "", "")
+			}
 			if attended {
 				attendedConnected()
 			}
 		case "error":
 			log.Printf("server: %v", m["message"])
 			if f, _ := m["fatal"].(bool); f {
+				if !attended {
+					setStatus("error", "", fmt.Sprint(m["message"]))
+				}
 				showError(fmt.Sprint(m["message"]))
 				return true, errors.New(fmt.Sprint(m["message"]))
 			}
@@ -361,6 +369,9 @@ func serve(ws *websocket.Conn, hello map[string]any, attended bool) (fatal bool,
 				names = append(names, fmt.Sprint(n))
 			}
 			viewersChanged(names)
+			if !attended {
+				setStatusViewers(names)
+			}
 		case "quality":
 			p, _ := m["preset"].(string)
 			s.mu.Lock()
@@ -541,9 +552,13 @@ func unattendedLoop() {
 			log.Println("not installed; exiting")
 			return
 		}
+		if statusState() != "offline" {
+			setStatus("connecting", cfg.Server, "")
+		}
 		ws, err := dial(cfg.Server)
 		if err != nil {
 			log.Println("connect:", err)
+			setStatus("offline", cfg.Server, err.Error())
 		} else {
 			backoff = time.Second
 			hn, osName, un := hostInfo()
@@ -554,6 +569,7 @@ func unattendedLoop() {
 			if fatal {
 				return
 			}
+			setStatus("offline", cfg.Server, fmt.Sprint(err))
 		}
 		time.Sleep(backoff)
 		if backoff < 60*time.Second {
