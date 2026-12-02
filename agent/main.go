@@ -32,7 +32,7 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-const version = "0.1.0"
+const version = "0.2.0"
 
 // Config is the persisted unattended-agent configuration.
 type Config struct {
@@ -86,6 +86,8 @@ func main() {
 		runService()
 	case cmd == "session": // Windows: helper launched by the service into the console session
 		runSessionHelper()
+	case cmd == "restart-service": // Windows: restarts the service onto a newly downloaded build
+		restartServiceAfterUpdate()
 	case cmd == "tray": // Windows: status icon by the clock, started by the service for the signed-in user
 		runTray()
 	case cmd == "version":
@@ -405,6 +407,10 @@ func serve(ws *websocket.Conn, hello map[string]any, attended bool) (fatal bool,
 		case "file-cancel":
 			id, _ := m["id"].(string)
 			s.files.remove(id)
+		case "update":
+			if !attended {
+				go s.handleUpdate(m)
+			}
 		case "input":
 			s.in.Handle(m)
 		case "combo":
@@ -562,8 +568,8 @@ func unattendedLoop() {
 		} else {
 			backoff = time.Second
 			hn, osName, un := hostInfo()
-			fatal, err := serve(ws, map[string]any{"type": "hello", "mode": "unattended", "id": cfg.ID, "key": cfg.Key,
-				"hostname": hn, "os": osName, "user": un, "version": version}, false)
+			fatal, err := serve(ws, updateHello(map[string]any{"type": "hello", "mode": "unattended", "id": cfg.ID, "key": cfg.Key,
+				"hostname": hn, "os": osName, "user": un, "version": version}), false)
 			ws.Close()
 			log.Println("disconnected:", err)
 			if fatal {

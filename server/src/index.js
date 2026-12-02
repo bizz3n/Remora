@@ -8,10 +8,10 @@ import { db, now } from './db.js';
 import * as A from './auth.js';
 import { audit, listAudit } from './audit.js';
 import { createRelay, isOnline, kickAgent } from './relay.js';
+import { AGENT_DIR, TARGETS, agentFile, buildInfo } from './agentbuilds.js';
 
 const PORT = Number(process.env.PORT || 8080);
 const PUBLIC_DIR = path.resolve(import.meta.dirname, '../public');
-const AGENT_DIR = path.resolve(process.env.AGENT_DIR || path.resolve(import.meta.dirname, '../../agent/dist'));
 const TLS = process.env.TLS_CERT && process.env.TLS_KEY;
 const TRUST_PROXY = process.env.TRUST_PROXY === '1';
 const BRAND = process.env.BRAND_NAME || 'Remora';
@@ -59,14 +59,6 @@ function requireUser(req, { admin = false } = {}) {
 const userOut = (u) => ({ id: u.id, username: u.username, role: u.role, totpEnabled: !!u.totp_enabled, disabled: !!u.disabled, createdAt: u.created_at });
 
 // ---------- agent binaries ----------
-const TARGETS = {
-  'windows-amd64': { file: 'remora-agent-windows-amd64.exe', ext: '.exe' },
-  'windows-arm64': { file: 'remora-agent-windows-arm64.exe', ext: '.exe' },
-  'linux-amd64': { file: 'remora-agent-linux-amd64', ext: '' },
-  'linux-arm64': { file: 'remora-agent-linux-arm64', ext: '' },
-  'darwin-arm64': { file: 'remora-agent-darwin-arm64', ext: '' },
-  'darwin-amd64': { file: 'remora-agent-darwin-amd64', ext: '' },
-};
 const MAGIC = Buffer.from('RMCFG001');
 /** Stream the agent binary with an appended config trailer: [json][u32 len][magic]. */
 function sendAgent(res, target, config, downloadName) {
@@ -297,6 +289,22 @@ route('POST', '/api/agent/enroll', async (req, res) => {
     .run(id, name, String(hostname).slice(0, 100), String(os).slice(0, 100), A.sha256(key), t.group_name, ip, now());
   audit(null, 'agent.enrolled', { target: `${id} (${name})`, ip, detail: { os, group: t.group_name } });
   json(res, 200, { id, key });
+});
+// Agent auto-update: an installed agent downloads the current build for its platform with
+// its machine key. It checks the SHA-256 it got over its authenticated connection before
+// installing it (installers aren't code-signed, so this is what proves the file is ours).
+route('GET', '/api/agent/update/:target', async (req, res, p) => {
+  const ip = clientIp(req);
+  if (A.rateLimited(`upd:${ip}`)) throw new HttpError(429, 'Too many attempts.');
+  const id = String(req.headers['x-remora-machine'] || ''), key = String(req.headers['x-remora-key'] || '');
+  const m = db.prepare("SELECT * FROM machines WHERE id=? AND kind='unattended'").get(id);
+  const ok = m && m.key_hash && crypto.timingSafeEqual(Buffer.from(m.key_hash), Buffer.from(A.sha256(key)));
+  if (!ok) { A.recordFailure(`upd:${ip}`); audit(null, 'agent.auth_failed', { target: id.slice(0, 64), ip, detail: 'update download' }); throw new HttpError(403, 'Unknown machine or bad key.'); }
+  const info = buildInfo(p.target);
+  if (!info) throw new HttpError(404, 'No build for that platform.');
+  res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': info.size, 'Cache-Control': 'no-store',
+    'X-Remora-Sha256': info.sha256 });
+  fs.createReadStream(agentFile(p.target)).pipe(res);
 });
 
 // ----- users (admin) -----

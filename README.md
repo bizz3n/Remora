@@ -31,7 +31,12 @@ certificates), copies the app to `/opt/remora`, stores data in `/var/lib/remora`
 runs it as the `remora` systemd service on 127.0.0.1 behind Caddy. At the end it prints the
 `admin` password once. Sign in at `https://support.example.com` and scan the 2FA QR code.
 
-- **Update:** `git pull && sudo ./deploy/install.sh`
+- **Update:** `git pull && sudo ./deploy/install.sh`. This also rebuilds the agents.
+  Installed Windows agents notice the new build the next time they connect (within a minute
+  or two for online PCs). They download it, check its SHA-256, wait until no technician is
+  connected, and restart on it. If the new build won't stay running, they roll back. Each
+  step is in the audit log (`agent.update_offered`, `agent.update_installed`,
+  `agent.update_failed`). Mac and Linux agents are updated by re-running the install command.
 - **Logs:** `journalctl -u remora -f`
 - **Settings:** `/etc/remora/server.env`, then `sudo systemctl restart remora`
 - **Back up:** `/var/lib/remora` (the SQLite database)

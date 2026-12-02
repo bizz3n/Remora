@@ -4,6 +4,7 @@ import { WebSocketServer } from 'ws';
 import { db, now } from './db.js';
 import { audit } from './audit.js';
 import { sha256, randomToken } from './auth.js';
+import { TARGETS, buildInfo } from './agentbuilds.js';
 
 const AGENT_MAX_MSG = 16 * 1024 * 1024;
 const VIEWER_MAX_MSG = 256 * 1024; // file chunks are 48 KB
@@ -95,6 +96,7 @@ export function createRelay({ authenticateUpgrade, clientIp }) {
     };
     agents.set(machine.id, agent);
     send(ws, { type: 'welcome', id: machine.id, kind: machine.kind });
+    offerUpdate(agent, msg);
     return agent;
   }
 
@@ -110,7 +112,28 @@ export function createRelay({ authenticateUpgrade, clientIp }) {
     })();
   }
 
+  // Installed agents that can update themselves report their platform and the SHA-256 of
+  // their own executable. If this server has a different build for that platform, offer it.
+  function offerUpdate(agent, hello) {
+    if (agent.kind !== 'unattended' || hello.autoUpdate !== true) return;
+    const target = String(hello.platform || '');
+    const build = String(hello.build || '').toLowerCase();
+    if (!Object.hasOwn(TARGETS, target) || !/^[0-9a-f]{64}$/.test(build)) return;
+    const info = buildInfo(target);
+    if (!info || info.sha256 === build) return;
+    agent.updateOffered = info.sha256;
+    send(agent.ws, { type: 'update', sha256: info.sha256, size: info.size, path: `/api/agent/update/${target}` });
+    audit(null, 'agent.update_offered', { target: agent.id, ip: agent.ip,
+      detail: { from: build.slice(0, 12), to: info.sha256.slice(0, 12), version: String(hello.version || '').slice(0, 20) } });
+  }
+
   function onAgentMessage(agent, msg) {
+    if (msg.type === 'update-result' && agent.updateOffered) {
+      audit(null, msg.ok ? 'agent.update_installed' : 'agent.update_failed', { target: agent.id, ip: agent.ip,
+        detail: msg.ok ? { to: agent.updateOffered.slice(0, 12) } : String(msg.error || '').slice(0, 300) });
+      agent.updateOffered = null;
+      return;
+    }
     if (msg.type === 'info') {
       agent.info = { width: msg.width | 0, height: msg.height | 0 };
       for (const v of agent.viewers.values()) if (v.state === 'live') send(v.ws, { type: 'info', ...agent.info });
