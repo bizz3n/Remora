@@ -5,6 +5,7 @@ import { db, now } from './db.js';
 import { audit } from './audit.js';
 import { sha256, randomToken } from './auth.js';
 import { TARGETS, buildInfo } from './agentbuilds.js';
+import { saveSnapshot, snapshotUnchanged, saveInfo, savePresence } from './details.js';
 
 const AGENT_MAX_MSG = 16 * 1024 * 1024;
 const VIEWER_MAX_MSG = 256 * 1024; // file chunks are 48 KB
@@ -40,7 +41,11 @@ export function createRelay({ authenticateUpgrade, clientIp }) {
         agent = handleHello(ws, msg, ip);
         return;
       }
-      if (isBinary) return data[0] === 0x46 /* 'F' */ ? onFileChunk(agent, data) : onFrame(agent, data);
+      if (isBinary) {
+        if (data[0] === 0x46 /* 'F' */) return onFileChunk(agent, data);
+        if (data[0] === 0x53 /* 'S' */) return onSnapshot(agent, data);
+        return onFrame(agent, data);
+      }
       let msg; try { msg = JSON.parse(data); } catch { return; }
       onAgentMessage(agent, msg);
     });
@@ -168,7 +173,25 @@ export function createRelay({ authenticateUpgrade, clientIp }) {
       }
     } else if (msg.type === 'ping') {
       db.prepare('UPDATE machines SET last_seen=? WHERE id=?').run(now(), agent.id);
+    } else if (agent.kind !== 'unattended') {
+      // details below are only kept for installed computers
+    } else if (msg.type === 'sysinfo') {
+      const info = saveInfo(agent.id, msg.info);
+      if (info.user !== undefined) db.prepare('UPDATE machines SET username=? WHERE id=?').run(info.user, agent.id);
+    } else if (msg.type === 'presence') {
+      savePresence(agent.id, msg.idle);
+      db.prepare('UPDATE machines SET username=?, last_seen=? WHERE id=?').run(String(msg.user ?? '').slice(0, 100), now(), agent.id);
+    } else if (msg.type === 'snapshot-unchanged') {
+      snapshotUnchanged(agent.id);
     }
+  }
+
+  function onSnapshot(agent, data) {
+    if (agent.kind !== 'unattended') return;
+    const t = Date.now();
+    if (agent.lastSnap && t - agent.lastSnap < 5000) return; // at most one every 5 s
+    agent.lastSnap = t;
+    saveSnapshot(agent.id, data.subarray(1));
   }
 
   function onFileChunk(agent, data) {
@@ -313,6 +336,20 @@ export function createRelay({ authenticateUpgrade, clientIp }) {
 }
 
 /** Disconnect an agent (e.g. when the machine is deleted). */
+/** Send a request (snapshot, sysinfo-refresh) to an online agent. Returns false if offline. */
+export function askAgent(id, type) {
+  const a = agents.get(id);
+  if (!a) return false;
+  send(a.ws, { type });
+  return true;
+}
+
+/** Technicians currently viewing a machine. */
+export function viewersOf(id) {
+  const a = agents.get(id);
+  return a ? [...a.viewers.values()].filter((v) => v.state === 'live').map((v) => v.user.username) : [];
+}
+
 export function kickAgent(id, uninstall = false) {
   const a = agents.get(id);
   if (!a) return;

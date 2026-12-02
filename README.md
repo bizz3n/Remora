@@ -92,6 +92,16 @@ how long the link is valid → Create installer.
 - macOS / Linux: paste the shown command into a terminal (it uses `sudo`). macOS then asks
   for **Screen Recording** and **Accessibility** permission; both are needed.
 
+**Computer details:** click a computer's name or thumbnail. Installed agents send a small
+snapshot of all screens (at most 960x540 JPEG, usually 15 to 60 KB) when they connect and
+every 5 minutes, but only if the picture changed. **Refresh snapshot** asks for a new one
+right away. The details page shows the signed-in user, idle time, who is connected and who
+connected last, OS and install date, processor, memory, make, model and serial, private
+and public address, MAC, time zone, uptime, and whether the user is a local admin.
+**Update info** asks the computer to report again; otherwise it reports every 6 hours.
+Site, department and device type are set with **Edit details**. Windows reports all of
+these. Linux and macOS report most of them.
+
 **Attended (one-time help):** Support sessions tab → Create support code. Send the client
 the link (or the 6 digit code for `https://your-server/join`). They download and run the
 app, then click **Allow** when it asks. Codes work once and expire after 30 minutes.

@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
 
-const dataDir = process.env.DATA_DIR || path.resolve('data');
+export const dataDir = process.env.DATA_DIR || path.resolve('data');
 fs.mkdirSync(dataDir, { recursive: true });
 
 export const db = new DatabaseSync(path.join(dataDir, 'remora.db'));
@@ -69,6 +69,18 @@ CREATE TABLE IF NOT EXISTS audit (
   detail TEXT
 );
 CREATE INDEX IF NOT EXISTS audit_ts ON audit(ts DESC);
+CREATE TABLE IF NOT EXISTS machine_details (
+  machine_id TEXT PRIMARY KEY REFERENCES machines(id) ON DELETE CASCADE,
+  site TEXT NOT NULL DEFAULT '',
+  department TEXT NOT NULL DEFAULT '',
+  device_type TEXT NOT NULL DEFAULT '',
+  info TEXT,            -- JSON reported by the agent
+  info_at INTEGER,
+  idle_sec INTEGER,
+  presence_at INTEGER,
+  snap_at INTEGER,      -- when the snapshot file was last confirmed current
+  snap_taken_at INTEGER -- when the picture itself was taken
+);
 `);
 
 export const now = () => Date.now();

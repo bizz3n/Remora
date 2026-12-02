@@ -58,7 +58,9 @@ async function boot() {
   $('#me-name').textContent = `${me.username} (${me.role})`;
   $$('[data-admin]').forEach((e) => e.classList.toggle('hidden', me.role !== 'admin'));
   show('v-app');
-  openTab(location.hash.slice(1) || 'machines');
+  const h = location.hash.slice(1);
+  if (h.startsWith('machine/')) openMachine(decodeURIComponent(h.slice(8)));
+  else openTab(h || 'machines');
 }
 
 function formHandler(form, fn) {
@@ -97,6 +99,7 @@ let refreshTimer = null;
 const loaders = { machines: loadMachines, support: loadSessions, installers: loadInstallers, users: loadUsers, audit: () => loadAudit(true) };
 function openTab(name) {
   if (!loaders[name]) name = 'machines';
+  current = null;
   $$('#tabs button').forEach((b) => b.classList.toggle('active', b.dataset.tab === name));
   $$('.tab').forEach((t) => t.classList.toggle('hidden', t.id !== `t-${name}`));
   history.replaceState(null, '', `#${name}`);
@@ -120,7 +123,11 @@ function renderMachines() {
   $('#m-rows').innerHTML = list.map((m) => `
     <tr data-id="${esc(m.id)}">
       <td><span class="dot ${m.online ? 'on' : ''}" title="${m.online ? 'Online' : 'Offline'}"></span></td>
-      <td><b>${esc(m.name)}</b>${m.kind === 'attended' ? ` <span class="pill amber">Support code ${esc(m.code || '')}</span>` : ''}<div class="small muted">${esc(m.hostname || '')}</div></td>
+      <td class="shot">${m.kind === 'unattended' ? `${m.snapAt
+        ? `<img class="thumb" data-act="details" src="/api/machines/${esc(m.id)}/snapshot?t=${m.snapAt}" alt="" loading="lazy" title="Snapshot ${esc(ago(m.snapAt))}">`
+        : '<div class="thumb none" data-act="details">No snapshot</div>'}
+        ${m.online ? '<button class="link" data-act="snap">Refresh snapshot</button>' : ''}` : ''}</td>
+      <td class="${m.kind === 'unattended' ? 'mname' : ''}" ${m.kind === 'unattended' ? 'data-act="details"' : ''}><b ${m.kind === 'unattended' ? 'data-act="details"' : ''}>${esc(m.name)}</b>${m.kind === 'attended' ? ` <span class="pill amber">Support code ${esc(m.code || '')}</span>` : ''}<div class="small muted">${esc(m.hostname || '')}</div></td>
       <td>${esc(m.group || '')}</td>
       <td title="${esc(m.os)}">${esc(osIcon(m.os))}</td>
       <td>${esc(m.user || '')}</td>
@@ -138,6 +145,8 @@ $('#m-rows').addEventListener('click', guard(async (e) => {
   const act = e.target.dataset.act; if (!act) return;
   const m = machines.find((x) => x.id === e.target.closest('tr').dataset.id);
   if (act === 'connect') openViewer(m);
+  if (act === 'details') openMachine(m.id);
+  if (act === 'snap') await requestSnapshot(m.id, e.target);
   if (act === 'edit') {
     const d = await dialog({ title: 'Edit computer', ok: 'Save', fields: [{ name: 'name', label: 'Name', value: m.name, required: true }, { name: 'group', label: 'Group', value: m.group }] });
     if (d) { await api('PATCH', `/api/machines/${m.id}`, d); loadMachines(); }
@@ -147,6 +156,117 @@ $('#m-rows').addEventListener('click', guard(async (e) => {
       html: `<p>The computer will disappear from the list and its key stops working.</p><label class="chk"><input type="checkbox" name="uninstall" value="1" checked> Also uninstall the agent if it's online</label>` });
     if (d) { await api('DELETE', `/api/machines/${m.id}${d.uninstall ? '?uninstall=1' : ''}`); loadMachines(); }
   }
+}));
+
+// ---------- computer details ----------
+let current = null; // details page shown: { id, data }
+const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+async function requestSnapshot(id, btn) {
+  if (btn) btn.disabled = true;
+  try {
+    await api('POST', `/api/machines/${encodeURIComponent(id)}/refresh`, { what: 'snapshot' });
+    toast('Snapshot requested');
+    const snapOf = () => (current?.id === id ? current.data?.snapAt : machines.find((x) => x.id === id)?.snapAt);
+    const before = snapOf();
+    for (let i = 0; i < 10 && snapOf() === before; i++) { // usually arrives within a few seconds
+      await sleepMs(1500);
+      if (current?.id === id) await loadMachine(); else await loadMachines();
+    }
+  } finally { if (btn) btn.disabled = false; }
+}
+function openMachine(id) {
+  $$('#tabs button').forEach((b) => b.classList.toggle('active', b.dataset.tab === 'machines'));
+  $$('.tab').forEach((t) => t.classList.toggle('hidden', t.id !== 't-machine'));
+  history.replaceState(null, '', `#machine/${encodeURIComponent(id)}`);
+  clearInterval(refreshTimer);
+  current = { id, data: null };
+  $('#md-name').textContent = ''; $('#md-sub').textContent = ''; $('#md-glance').innerHTML = ''; $('#md-cards').innerHTML = '';
+  guard(loadMachine)();
+  refreshTimer = setInterval(guard(loadMachine), 10000);
+}
+async function loadMachine() {
+  if (!current) return;
+  const id = current.id;
+  const d = await api('GET', `/api/machines/${encodeURIComponent(id)}`);
+  if (current?.id !== id) return;
+  current.data = d;
+  renderMachine(d);
+}
+const dur = (sec) => {
+  if (sec == null || sec < 0) return '';
+  const d = Math.floor(sec / 86400), h = Math.floor((sec % 86400) / 3600), m = Math.floor((sec % 3600) / 60);
+  return d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : `${m}m`;
+};
+// rows: [label, value, valueIsHtml]; empty values are left out
+const kv = (rows) => `<dl class="kv">${rows.filter(([, v]) => v !== '' && v != null)
+  .map(([k, v, html]) => `<dt>${esc(k)}</dt><dd>${html ? v : esc(v)}</dd>`).join('')}</dl>`;
+function renderMachine(d) {
+  const i = d.info || {};
+  $('#md-name').innerHTML = `<span class="dot ${d.online ? 'on' : ''}"></span>${esc(d.name)}`;
+  $('#md-sub').textContent = [d.group, d.online ? 'Online now' : `Last seen ${ago(d.lastSeen)}`].filter(Boolean).join(' · ');
+  $('#md-connect').disabled = !d.online;
+  const installed = d.kind === 'unattended';
+  $('#md-snap-refresh').disabled = !d.online || !installed;
+  $('#md-info-refresh').disabled = !d.online || !installed;
+  $('#md-edit').classList.toggle('hidden', !installed);
+
+  const img = $('#md-snap'), src = d.snapAt ? `/api/machines/${encodeURIComponent(d.id)}/snapshot?t=${d.snapAt}` : '';
+  img.classList.toggle('hidden', !src); $('#md-nosnap').classList.toggle('hidden', !!src);
+  if (src && img.getAttribute('src') !== src) img.src = src;
+  $('#md-snap-age').textContent = d.snapAt
+    ? `Taken ${ago(d.snapAt)}${d.snapCheckedAt && d.snapCheckedAt - d.snapAt > 60000 ? `, still the same ${ago(d.snapCheckedAt)}` : ''}`
+    : (d.online ? 'Waiting for the first snapshot' : 'Snapshots arrive while the computer is online');
+  $('#md-info-age').textContent = d.infoAt ? `Details updated ${ago(d.infoAt)} (${fmtTime(d.infoAt)})` : 'No details reported yet.';
+
+  const idle = d.online && d.presenceAt && d.idleSec != null && d.idleSec >= 0 ? (d.idleSec < 60 ? 'Active now' : dur(d.idleSec)) : '';
+  $('#md-glance').innerHTML = `<h3>Session</h3>${kv([
+    ['Status', d.online ? 'Online' : `Offline, last seen ${ago(d.lastSeen)}`],
+    ['Signed-in user', d.user || (d.online ? 'Nobody (sign-in screen)' : '')],
+    ['Idle time', idle],
+    ['Technicians connected', d.connected.join(', ') || 'None'],
+    ['Last technician', d.lastConnected ? `${d.lastConnected.by}, ${ago(d.lastConnected.at)} (${fmtTime(d.lastConnected.at)})` : 'Never'],
+    ['Local admin', i.localAdmin == null ? '' : i.localAdmin ? 'Yes' : 'No'],
+  ])}`;
+
+  const memUsed = i.memTotalMB && i.memAvailMB != null ? i.memTotalMB - i.memAvailMB : null;
+  const pct = memUsed != null ? Math.round((memUsed / i.memTotalMB) * 100) : null;
+  const mem = i.memTotalMB ? `${memUsed != null ? `${memUsed.toLocaleString()} MB used of ` : ''}${i.memTotalMB.toLocaleString()} MB${
+    pct != null ? `<div class="meter ${pct > 85 ? 'hot' : ''}"><i data-pct="${pct}"></i></div>` : ''}` : '';
+  const cards = [
+    ['Organization', [['Company / group', d.group], ['Site', d.site], ['Department', d.department], ['Device type', d.deviceType],
+      ['Description', i.description]]],
+    ['Device', [['Machine', i.machine || d.hostname],
+      ['Operating system', [i.os || d.os, i.locale && `(${i.locale})`].filter(Boolean).join(' ')],
+      ['OS installed', i.osInstalled ? fmtTime(i.osInstalled) : ''],
+      ['Processor', i.cpu ? `${i.cpu} (${i.cpuThreads} threads, ${i.arch})` : i.cpuThreads ? `${i.cpuThreads} threads, ${i.arch}` : ''],
+      ['Memory', mem, true],
+      ['Manufacturer & model', [i.manufacturer, i.model].filter(Boolean).join(' ')],
+      ['Product / serial', [i.product, i.serial].filter(Boolean).join(' / ')]]],
+    ['Network', [['Public address', d.publicIP], ['Private address', i.privateIP], ['MAC address', i.mac]]],
+    ['Other', [['Agent version', i.agentVersion], ['Time zone', i.timeZone], ['Uptime', dur(i.uptimeSec)],
+      ['Added', d.created ? fmtTime(d.created) : ''], ['Computer ID', d.id]]],
+  ];
+  $('#md-cards').innerHTML = cards.map(([t, rows]) => `<section class="card"><h3>${esc(t)}</h3>${kv(rows)}</section>`).join('');
+  $$('#md-cards [data-pct]').forEach((el) => { el.style.width = `${el.dataset.pct}%`; });
+}
+$('#md-back').addEventListener('click', () => openTab('machines'));
+$('#md-snap-refresh').addEventListener('click', guard((e) => requestSnapshot(current.id, e.target)));
+$('#md-info-refresh').addEventListener('click', guard(async (e) => {
+  e.target.disabled = true;
+  try {
+    const before = current.data?.infoAt;
+    await api('POST', `/api/machines/${encodeURIComponent(current.id)}/refresh`, { what: 'info' });
+    for (let n = 0; n < 8 && current?.data?.infoAt === before; n++) { await sleepMs(1500); await loadMachine(); }
+  } finally { e.target.disabled = false; }
+}));
+$('#md-connect').addEventListener('click', () => current?.data && openViewer({ ...current.data, returnTo: current.id }));
+$('#md-edit').addEventListener('click', guard(async () => {
+  const d = current.data;
+  const r = await dialog({ title: 'Edit computer', ok: 'Save', fields: [
+    { name: 'name', label: 'Name', value: d.name, required: true }, { name: 'group', label: 'Company / group', value: d.group },
+    { name: 'site', label: 'Site', value: d.site }, { name: 'department', label: 'Department', value: d.department },
+    { name: 'deviceType', label: 'Device type (e.g. Laptop, Desktop, Server)', value: d.deviceType }] });
+  if (r) { await api('PATCH', `/api/machines/${encodeURIComponent(d.id)}`, r); loadMachine(); }
 }));
 
 // ---------- support sessions ----------
@@ -250,7 +370,9 @@ $('#a-more').addEventListener('click', guard(() => loadAudit(false)));
 
 // ---------- remote viewer ----------
 let vw = null;
+let returnTo = null; // details page to go back to after the viewer closes
 function openViewer(m) {
+  returnTo = m.returnTo || null;
   show('v-viewer');
   clearInterval(refreshTimer);
   $('#vw-title').textContent = m.name;
@@ -441,7 +563,9 @@ function setStatus(text, color = '') { const s = $('#vw-status'); s.textContent 
 function closeViewer() {
   if (vw) { vw.ws.close(); vw = null; }
   if (document.fullscreenElement) document.exitFullscreen();
-  show('v-app'); openTab('machines');
+  show('v-app');
+  if (returnTo) openMachine(returnTo); else openTab('machines');
+  returnTo = null;
 }
 function layout() {
   const c = $('#vw-canvas');

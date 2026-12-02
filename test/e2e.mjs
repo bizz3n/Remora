@@ -242,6 +242,45 @@ try {
   const code = await new Promise((r) => reused.on('exit', r));
   ok(code === 0, 'a support code only works once (second agent rejected and exited)');
 
+  step('Computer details: snapshot thumbnail, refresh, and machine info');
+  await page.click('[data-tab=machines]');
+  await page.waitForSelector('#m-rows img.thumb', { timeout: 20000 });
+  await page.screenshot({ path: `${SHOTS}/11-computers-thumbnails.png` });
+  ok(true, 'computer list shows a desktop snapshot thumbnail');
+  const thumbInfo = await page.$eval('#m-rows img.thumb', async (img) => {
+    await img.decode();
+    return { w: img.naturalWidth, h: img.naturalHeight, src: img.getAttribute('src') };
+  });
+  const snapRes = await page.request.get(`${BASE}${thumbInfo.src}`);
+  const snapBytes = (await snapRes.body()).length;
+  console.log(`    snapshot: ${thumbInfo.w}x${thumbInfo.h}, ${(snapBytes / 1024).toFixed(1)} KB`);
+  ok(thumbInfo.w <= 960 && thumbInfo.h <= 540 && thumbInfo.w > 100 && snapBytes < 150 * 1024, 'snapshot is small (fits 960x540, well under 150 KB)');
+  const anon = await fetch(`${BASE}${thumbInfo.src}`);
+  ok(anon.status === 401, 'snapshot needs a signed-in technician');
+
+  await page.click('#m-rows [data-act=details]');
+  await page.waitForSelector('#md-cards dl');
+  await waitFor(async () => (await page.textContent('#md-cards')).includes('Private address'), 'machine info on details page');
+  const cardsText = await page.textContent('#md-cards');
+  for (const label of ['Operating system', 'Processor', 'Memory', 'Private address', 'MAC address', 'Time zone', 'Uptime', 'Agent version'])
+    ok(cardsText.includes(label), `details page shows ${label}`);
+  ok((await page.textContent('#md-glance')).includes('Idle time'), 'details page shows idle time');
+  ok(await page.$eval('#md-snap', (i) => !i.classList.contains('hidden') && i.naturalWidth > 0), 'details page shows the snapshot');
+
+  const firstSnap = await page.getAttribute('#md-snap', 'src');
+  await sleep(1100); // snapshot times are in ms; make sure the next one differs
+  await page.click('#md-snap-refresh');
+  await waitFor(async () => (await page.getAttribute('#md-snap', 'src')) !== firstSnap, 'refreshed snapshot', 20000);
+  ok(true, '"Refresh snapshot" brings a new picture');
+
+  await page.click('#md-edit');
+  await page.fill('#dlg input[name=site]', 'Main office');
+  await page.fill('#dlg input[name=deviceType]', 'Desktop');
+  await page.click('#dlg button[value=ok]');
+  await waitFor(async () => (await page.textContent('#md-cards')).includes('Main office'), 'site saved');
+  ok((await page.textContent('#md-cards')).includes('Desktop'), 'site and device type can be edited');
+  await page.screenshot({ path: `${SHOTS}/12-computer-details.png`, fullPage: true });
+
   step('Auto-update: server offers its build and serves it only with a machine key');
   const mcfg = JSON.parse(fs.readFileSync('/etc/remora/agent.json', 'utf8'));
   const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
@@ -281,7 +320,7 @@ try {
   await page.waitForSelector('#a-rows tr');
   await page.screenshot({ path: `${SHOTS}/10-audit.png` });
   const actions = await page.$$eval('#a-rows code', (els) => els.map((e) => e.textContent));
-  for (const a of ['file.uploaded', 'file.downloaded', 'mfa.enrolled', 'installer.created', 'agent.enrolled', 'session.view_start', 'session.control_on', 'session.consent_denied', 'session.consent_granted', 'join.rejected', 'agent.update_offered', 'agent.update_failed'])
+  for (const a of ['file.uploaded', 'file.downloaded', 'mfa.enrolled', 'installer.created', 'agent.enrolled', 'session.view_start', 'session.control_on', 'session.consent_denied', 'session.consent_granted', 'join.rejected', 'agent.update_offered', 'agent.update_failed', 'machine.snapshot_requested'])
     ok(actions.includes(a), `audit has ${a}`);
 
   console.log(`\nALL PASSED. Screenshots in ${SHOTS}`);

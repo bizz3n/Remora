@@ -7,7 +7,8 @@ import QRCode from 'qrcode';
 import { db, now } from './db.js';
 import * as A from './auth.js';
 import { audit, listAudit } from './audit.js';
-import { createRelay, isOnline, kickAgent } from './relay.js';
+import { createRelay, isOnline, kickAgent, askAgent, viewersOf } from './relay.js';
+import { getDetails, setLabels, snapshotFile, deleteSnapshot } from './details.js';
 import { AGENT_DIR, TARGETS, agentFile, buildInfo } from './agentbuilds.js';
 
 const PORT = Number(process.env.PORT || 8080);
@@ -174,21 +175,58 @@ route('POST', '/api/me/password', async (req, res) => {
 // ----- machines -----
 route('GET', '/api/machines', async (req, res) => {
   requireUser(req);
-  const rows = db.prepare(`SELECT m.*, s.code, s.label FROM machines m LEFT JOIN support_sessions s ON s.machine_id = m.id
+  const rows = db.prepare(`SELECT m.*, s.code, s.label, d.snap_taken_at, d.idle_sec, d.presence_at FROM machines m
+    LEFT JOIN support_sessions s ON s.machine_id = m.id LEFT JOIN machine_details d ON d.machine_id = m.id
     ORDER BY m.kind DESC, m.group_name, m.name COLLATE NOCASE`).all();
   json(res, 200, rows
     .map((m) => ({ id: m.id, name: m.name, hostname: m.hostname, os: m.os, user: m.username, kind: m.kind, group: m.group_name,
-      lastSeen: m.last_seen, ip: m.last_ip, online: isOnline(m.id), code: m.code }))
+      lastSeen: m.last_seen, ip: m.last_ip, online: isOnline(m.id), code: m.code, snapAt: m.snap_taken_at || null }))
     .filter((m) => m.kind === 'unattended' || m.online));
 });
 route('PATCH', '/api/machines/:id', async (req, res, p) => {
   const s = requireUser(req);
-  const { name, group } = await readJson(req);
+  const { name, group, site, department, deviceType } = await readJson(req);
   const m = db.prepare('SELECT * FROM machines WHERE id=?').get(p.id);
   if (!m) throw new HttpError(404, 'Not found');
   db.prepare('UPDATE machines SET name=?, group_name=? WHERE id=?')
     .run(String(name ?? m.name).slice(0, 100) || m.name, String(group ?? m.group_name).slice(0, 100), m.id);
-  audit(s, 'machine.updated', { target: m.id, ip: clientIp(req), detail: { name, group } });
+  if (m.kind === 'unattended' && [site, department, deviceType].some((v) => v !== undefined)) setLabels(m.id, { site, department, deviceType });
+  audit(s, 'machine.updated', { target: m.id, ip: clientIp(req), detail: { name, group, site, department, deviceType } });
+  json(res, 200, { ok: true });
+});
+// Details page: what the agent reported, the snapshot, and who has connected.
+route('GET', '/api/machines/:id', async (req, res, p) => {
+  requireUser(req);
+  const m = db.prepare('SELECT * FROM machines WHERE id=?').get(p.id);
+  if (!m) throw new HttpError(404, 'Not found');
+  const d = getDetails(m.id);
+  const last = db.prepare(`SELECT ts, username FROM audit WHERE action='session.view_start' AND target=? ORDER BY ts DESC LIMIT 1`).get(m.id);
+  let info = null; try { info = d?.info ? JSON.parse(d.info) : null; } catch {}
+  json(res, 200, {
+    id: m.id, name: m.name, kind: m.kind, group: m.group_name, hostname: m.hostname, os: m.os, user: m.username,
+    online: isOnline(m.id), lastSeen: m.last_seen, publicIP: m.last_ip, created: m.created_at,
+    site: d?.site || '', department: d?.department || '', deviceType: d?.device_type || '',
+    info, infoAt: d?.info_at || null, idleSec: d?.idle_sec ?? null, presenceAt: d?.presence_at || null,
+    snapAt: d?.snap_taken_at || null, snapCheckedAt: d?.snap_at || null,
+    connected: viewersOf(m.id), lastConnected: last ? { at: last.ts, by: last.username } : null,
+  });
+});
+route('GET', '/api/machines/:id/snapshot', async (req, res, p) => {
+  requireUser(req);
+  const file = snapshotFile(p.id);
+  if (!db.prepare('SELECT 1 FROM machines WHERE id=?').get(p.id) || !fs.existsSync(file)) throw new HttpError(404, 'No snapshot yet');
+  // The URL carries the snapshot time (?t=), so the browser may keep it.
+  res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'private, max-age=86400' });
+  fs.createReadStream(file).pipe(res);
+});
+route('POST', '/api/machines/:id/refresh', async (req, res, p) => {
+  const s = requireUser(req);
+  const { what = 'snapshot' } = await readJson(req).catch(() => ({}));
+  const m = db.prepare("SELECT * FROM machines WHERE id=? AND kind='unattended'").get(p.id);
+  if (!m) throw new HttpError(404, 'Not found');
+  if (!['snapshot', 'info'].includes(what)) bad('Unknown refresh');
+  if (!askAgent(m.id, what === 'snapshot' ? 'snapshot' : 'sysinfo-refresh')) throw new HttpError(409, `${m.name} is offline.`);
+  if (what === 'snapshot') audit(s, 'machine.snapshot_requested', { target: m.id, ip: clientIp(req) });
   json(res, 200, { ok: true });
 });
 route('DELETE', '/api/machines/:id', async (req, res, p) => {
@@ -198,6 +236,7 @@ route('DELETE', '/api/machines/:id', async (req, res, p) => {
   const uninstall = new URL(req.url, 'http://x').searchParams.get('uninstall') === '1';
   kickAgent(m.id, uninstall);
   db.prepare('DELETE FROM machines WHERE id=?').run(m.id);
+  deleteSnapshot(m.id);
   audit(s, 'machine.deleted', { target: `${m.id} (${m.name})`, ip: clientIp(req), detail: { uninstall } });
   json(res, 200, { ok: true });
 });
