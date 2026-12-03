@@ -90,6 +90,11 @@ CREATE TABLE IF NOT EXISTS chat_messages (
   name TEXT NOT NULL DEFAULT '',
   text TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS trusted_devices (
+  token_hash TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  expires_at INTEGER NOT NULL
+);
 CREATE INDEX IF NOT EXISTS chat_machine ON chat_messages(machine_id, id DESC);
 `);
 

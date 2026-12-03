@@ -205,9 +205,9 @@ func install(server, token string) error {
 	if err := saveConfig(cfg); err != nil {
 		return err
 	}
-	// The agent runs inside the desktop session of whoever signs in, so it must be able to
-	// read its config. TODO(service): move to a root service + per-session helper.
-	os.Chmod(configPath(), 0o644)
+	// The agent runs inside the desktop session of whoever signs in, so that user must be
+	// able to read its config. TODO(service): move to a root service + per-session helper.
+	protectConfig()
 	desktop := fmt.Sprintf("[Desktop Entry]\nType=Application\nName=Remora Agent\nExec=%s run\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n", target)
 	os.MkdirAll("/etc/xdg/autostart", 0o755)
 	if err := os.WriteFile(autostartFile, []byte(desktop), 0o644); err != nil {
@@ -241,5 +241,21 @@ func uninstall() error {
 	os.RemoveAll(installDirLinux)
 	exec.Command("pkill", "-f", installDirLinux+"/remora-agent run").Run()
 	fmt.Println("Remora has been removed.")
+	return nil
+}
+
+const addToGroupHint = "sudo usermod -aG " + agentGroup + " USERNAME"
+
+func ensureAgentGroup() error {
+	if out, err := exec.Command("groupadd", "-f", "--system", agentGroup).CombinedOutput(); err != nil {
+		return fmt.Errorf("groupadd: %v %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func addToAgentGroup(u string) error {
+	if out, err := exec.Command("usermod", "-aG", agentGroup, u).CombinedOutput(); err != nil {
+		return fmt.Errorf("usermod: %v %s", err, strings.TrimSpace(string(out)))
+	}
 	return nil
 }

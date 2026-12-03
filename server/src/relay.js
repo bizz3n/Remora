@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import { WebSocketServer } from 'ws';
 import { db, now } from './db.js';
 import { audit } from './audit.js';
-import { sha256, randomToken } from './auth.js';
+import { sha256, randomToken, rateLimited, recordFailure, ipKey } from './auth.js';
 import { TARGETS, buildInfo } from './agentbuilds.js';
 import { saveSnapshot, snapshotUnchanged, saveInfo, savePresence } from './details.js';
 
@@ -89,8 +89,16 @@ export function createRelay({ authenticateUpgrade, clientIp, canView }) {
       }
     } else if (msg.mode === 'attended') {
       const code = String(msg.code || '');
+      // Same limit as the join page, so codes can't be guessed by connecting as an agent.
+      const rlKey = `join:${ipKey(ip)}`;
+      if (rateLimited(rlKey)) {
+        audit(null, 'join.rate_limited', { target: code.slice(0, 12), ip });
+        send(ws, { type: 'error', fatal: true, message: 'Too many attempts. Try again in 15 minutes.' });
+        ws.close(4029, 'rate limited'); return null;
+      }
       const sess = db.prepare('SELECT * FROM support_sessions WHERE code=?').get(code);
       if (!sess || sess.status !== 'waiting' || sess.expires_at < now()) {
+        recordFailure(rlKey);
         audit(null, 'join.rejected', { target: code.slice(0, 12), ip });
         send(ws, { type: 'error', fatal: true, message: 'This support code is not valid or has expired.' });
         ws.close(4003, 'code'); return null;
@@ -410,6 +418,13 @@ export function dropViewers(userId, stillAllowed) {
   for (const a of agents.values()) {
     if (stillAllowed(a.id)) continue;
     for (const v of a.viewers.values()) if (v.user.id === userId) { send(v.ws, { type: 'status', state: 'ended', reason: 'access removed' }); v.ws.close(4403, 'access removed'); }
+  }
+}
+
+/** Close every live view (and pending consent request) a user has open, e.g. when they are disabled. */
+export function dropUserViewers(userId, reason = 'signed out') {
+  for (const a of agents.values()) {
+    for (const v of a.viewers.values()) if (v.user.id === userId) { send(v.ws, { type: 'status', state: 'ended', reason }); v.ws.close(4401, reason); }
   }
 }
 

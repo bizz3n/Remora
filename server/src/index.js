@@ -7,7 +7,7 @@ import QRCode from 'qrcode';
 import { db, now } from './db.js';
 import * as A from './auth.js';
 import { audit, listAudit } from './audit.js';
-import { createRelay, isOnline, kickAgent, askAgent, viewersOf, agentVersionOf, agentTooOld, dropViewers } from './relay.js';
+import { createRelay, isOnline, kickAgent, askAgent, viewersOf, agentVersionOf, agentTooOld, dropViewers, dropUserViewers } from './relay.js';
 import { getDetails, setLabels, snapshotFile, deleteSnapshot } from './details.js';
 import { accessOf, setAccess, canAccess, canAccessId, hasFullAccess } from './access.js';
 import { AGENT_DIR, TARGETS, agentFile, buildInfo } from './agentbuilds.js';
@@ -112,9 +112,13 @@ const route = (method, pattern, fn) => routes.push({ method, re: new RegExp('^' 
 route('POST', '/api/login', async (req, res) => {
   const { username = '', password = '' } = await readJson(req);
   const ip = clientIp(req);
-  const keys = [`ip:${ip}`, `u:${String(username).toLowerCase()}`];
-  if (keys.some(A.rateLimited)) { audit(null, 'login.rate_limited', { target: username, ip }); throw new HttpError(429, 'Too many attempts. Try again in 15 minutes.'); }
   const u = db.prepare('SELECT * FROM users WHERE username=?').get(String(username));
+  // A browser that already signed in fully as this user is limited on its own, so wrong
+  // guesses from elsewhere can't lock the real user out.
+  const device = A.parseCookies(req.headers.cookie).rm_device;
+  const trusted = !!u && !!device && A.deviceUserId(device) === u.id;
+  const keys = [`ip:${A.ipKey(ip)}`, trusted ? `dev:${A.sha256(device)}` : `u:${String(username).toLowerCase()}`];
+  if (keys.some(A.rateLimited)) { audit(null, 'login.rate_limited', { target: String(username).slice(0, 64), ip }); throw new HttpError(429, 'Too many attempts. Try again in 15 minutes.'); }
   const ok = A.verifyPassword(String(password), u?.pw_hash || A.DUMMY_HASH) && u && !u.disabled;
   if (!ok) {
     keys.forEach(A.recordFailure);
@@ -166,7 +170,11 @@ route('POST', '/api/mfa/verify', async (req, res) => {
   db.prepare('UPDATE users SET totp_enabled=1, totp_last_step=? WHERE id=?').run(step, u.id);
   A.markMfa(s.token_hash);
   audit(u, u.totp_enabled ? 'login.success' : 'mfa.enrolled', { ip });
-  json(res, 200, { ok: true });
+  const headers = {};
+  if (A.deviceUserId(A.parseCookies(req.headers.cookie).rm_device) !== u.id) {
+    headers['Set-Cookie'] = `rm_device=${A.createDevice(u.id)}; Path=/api; HttpOnly; SameSite=Strict; Max-Age=${A.DEVICE_COOKIE_MAX_AGE}${secureCookie()}`;
+  }
+  json(res, 200, { ok: true }, headers);
 });
 
 route('POST', '/api/me/password', async (req, res) => {
@@ -176,6 +184,7 @@ route('POST', '/api/me/password', async (req, res) => {
   if (!A.verifyPassword(String(current || ''), u.pw_hash)) throw new HttpError(401, 'Current password is wrong.');
   const err = A.validatePassword(next); if (err) bad(err);
   db.prepare('UPDATE users SET pw_hash=? WHERE id=?').run(A.hashPassword(next), u.id);
+  db.prepare('DELETE FROM auth_sessions WHERE user_id=? AND token_hash<>?').run(u.id, s.token_hash); // sign out everywhere else
   audit(s, 'user.password_changed', { target: u.username, ip: clientIp(req) });
   json(res, 200, { ok: true });
 });
@@ -283,10 +292,10 @@ route('DELETE', '/api/sessions/:code', async (req, res, p) => {
 
 // Public: client checks a code, then downloads the agent with it embedded.
 function checkJoin(req, code) {
-  const ip = clientIp(req);
-  if (A.rateLimited(`join:${ip}`)) throw new HttpError(429, 'Too many attempts. Try again later.');
+  const key = `join:${A.ipKey(clientIp(req))}`;
+  if (A.rateLimited(key)) throw new HttpError(429, 'Too many attempts. Try again later.');
   const sess = db.prepare("SELECT * FROM support_sessions WHERE code=? AND status='waiting' AND expires_at>?").get(String(code), now());
-  if (!sess) { A.recordFailure(`join:${ip}`); throw new HttpError(404, 'That code is not valid or has expired. Ask your technician for a new one.'); }
+  if (!sess) { A.recordFailure(key); throw new HttpError(404, 'That code is not valid or has expired. Ask your technician for a new one.'); }
   return sess;
 }
 route('GET', '/api/join/:code', async (req, res, p) => {
@@ -327,18 +336,18 @@ const validInstallToken = (token) =>
   db.prepare('SELECT * FROM install_tokens WHERE token_hash=? AND expires_at>? AND uses_left>0').get(A.sha256(String(token)), now());
 route('GET', '/dl/install/:token/:target', async (req, res, p) => {
   const ip = clientIp(req);
-  if (A.rateLimited(`dl:${ip}`)) throw new HttpError(429, 'Too many attempts.');
-  if (!validInstallToken(p.token)) { A.recordFailure(`dl:${ip}`); throw new HttpError(404, 'This installer link has expired or was used up.'); }
+  if (A.rateLimited(`dl:${A.ipKey(ip)}`)) throw new HttpError(429, 'Too many attempts.');
+  if (!validInstallToken(p.token)) { A.recordFailure(`dl:${A.ipKey(ip)}`); throw new HttpError(404, 'This installer link has expired or was used up.'); }
   audit(null, 'installer.downloaded', { ip, detail: p.target });
   sendAgent(res, p.target, { server: publicUrl(req), installToken: p.token }, `${BRAND}-Agent`);
 });
 // Agent enrollment: exchange an install token for a per-machine key.
 route('POST', '/api/agent/enroll', async (req, res) => {
   const ip = clientIp(req);
-  if (A.rateLimited(`enroll:${ip}`)) throw new HttpError(429, 'Too many attempts.');
+  if (A.rateLimited(`enroll:${A.ipKey(ip)}`)) throw new HttpError(429, 'Too many attempts.');
   const { token, hostname = '', os = '' } = await readJson(req);
   const t = validInstallToken(token);
-  if (!t) { A.recordFailure(`enroll:${ip}`); audit(null, 'agent.enroll_failed', { ip }); throw new HttpError(403, 'Install token is invalid, expired or used up.'); }
+  if (!t) { A.recordFailure(`enroll:${A.ipKey(ip)}`); audit(null, 'agent.enroll_failed', { ip }); throw new HttpError(403, 'Install token is invalid, expired or used up.'); }
   db.prepare('UPDATE install_tokens SET uses_left = uses_left - 1 WHERE id=?').run(t.id);
   const id = 'm-' + A.randomToken(9), key = A.randomToken(32);
   const name = String(hostname).slice(0, 100) || 'New machine';
@@ -352,11 +361,11 @@ route('POST', '/api/agent/enroll', async (req, res) => {
 // installing it (installers aren't code-signed, so this is what proves the file is ours).
 route('GET', '/api/agent/update/:target', async (req, res, p) => {
   const ip = clientIp(req);
-  if (A.rateLimited(`upd:${ip}`)) throw new HttpError(429, 'Too many attempts.');
+  if (A.rateLimited(`upd:${A.ipKey(ip)}`)) throw new HttpError(429, 'Too many attempts.');
   const id = String(req.headers['x-remora-machine'] || ''), key = String(req.headers['x-remora-key'] || '');
   const m = db.prepare("SELECT * FROM machines WHERE id=? AND kind='unattended'").get(id);
   const ok = m && m.key_hash && crypto.timingSafeEqual(Buffer.from(m.key_hash), Buffer.from(A.sha256(key)));
-  if (!ok) { A.recordFailure(`upd:${ip}`); audit(null, 'agent.auth_failed', { target: id.slice(0, 64), ip, detail: 'update download' }); throw new HttpError(403, 'Unknown machine or bad key.'); }
+  if (!ok) { A.recordFailure(`upd:${A.ipKey(ip)}`); audit(null, 'agent.auth_failed', { target: id.slice(0, 64), ip, detail: 'update download' }); throw new HttpError(403, 'Unknown machine or bad key.'); }
   const info = buildInfo(p.target);
   if (!info) throw new HttpError(404, 'No build for that platform.');
   res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': info.size, 'Cache-Control': 'no-store',
@@ -392,18 +401,20 @@ route('PATCH', '/api/users/:id', async (req, res, p) => {
     if (!['admin', 'technician'].includes(body.role)) bad('Bad role');
     if (self && body.role !== 'admin') bad("You can't remove your own admin role.");
     db.prepare('UPDATE users SET role=? WHERE id=?').run(body.role, u.id);
+    u.role = body.role;
+    dropViewers(u.id, (machineId) => canAccessId({ id: u.id, role: u.role }, machineId)); // end views they lost
     audit(s, 'user.role_changed', { target: u.username, ip, detail: body.role });
   }
   if (body.disabled !== undefined) {
     if (self) bad("You can't disable yourself.");
     db.prepare('UPDATE users SET disabled=? WHERE id=?').run(body.disabled ? 1 : 0, u.id);
-    if (body.disabled) A.destroyUserSessions(u.id);
+    if (body.disabled) { A.destroyUserSessions(u.id); dropUserViewers(u.id, 'account disabled'); }
     audit(s, body.disabled ? 'user.disabled' : 'user.enabled', { target: u.username, ip });
   }
   if (body.password !== undefined) {
     const err = A.validatePassword(body.password); if (err) bad(err);
     db.prepare('UPDATE users SET pw_hash=? WHERE id=?').run(A.hashPassword(body.password), u.id);
-    if (!self) A.destroyUserSessions(u.id);
+    if (!self) { A.destroyUserSessions(u.id); dropUserViewers(u.id, 'password reset'); }
     audit(s, 'user.password_reset', { target: u.username, ip });
   }
   if (body.access !== undefined) {
@@ -415,6 +426,7 @@ route('PATCH', '/api/users/:id', async (req, res, p) => {
   if (body.resetMfa) {
     db.prepare('UPDATE users SET totp_enabled=0, totp_secret=NULL, totp_last_step=0 WHERE id=?').run(u.id);
     A.destroyUserSessions(u.id);
+    dropUserViewers(u.id, '2FA reset');
     audit(s, 'user.mfa_reset', { target: u.username, ip });
   }
   json(res, 200, { ok: true });
@@ -425,6 +437,7 @@ route('DELETE', '/api/users/:id', async (req, res, p) => {
   if (!u) throw new HttpError(404, 'Not found');
   if (u.id === s.id) bad("You can't delete yourself.");
   db.prepare('DELETE FROM users WHERE id=?').run(u.id);
+  dropUserViewers(u.id, 'account deleted');
   audit(s, 'user.deleted', { target: u.username, ip: clientIp(req) });
   json(res, 200, { ok: true });
 });

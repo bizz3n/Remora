@@ -4,6 +4,6 @@
   "private": true,
   "type": "module",
   "engines": { "node": ">=22.13" },
-  "scripts": { "start": "node --no-warnings src/index.js", "test": "node --no-warnings --test test/" },
+  "scripts": { "start": "node --no-warnings src/index.js", "test": "node --no-warnings --test test/*.test.js" },
   "dependencies": { "qrcode": "^1.5.4", "ws": "^8.18.0" }
 }
