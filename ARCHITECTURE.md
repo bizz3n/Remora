@@ -53,6 +53,13 @@ asks the service manager whether the service is running. The tray holds no secre
 sends nothing anywhere. On Windows 11 it asks to be shown next to the clock the first time
 only, so a user who later hides it keeps that choice.
 
+**Chat.** The SYSTEM helper never shows windows itself. The chat window lives in the tray
+process (the signed-in user's own rights). The helper creates a named pipe with a random
+name, which it publishes only in the status file (only SYSTEM can write it, so nobody can
+stand in for the helper), and drops pipe clients from other sessions. Technician messages
+go server, helper, pipe, tray window; replies come back the same way. One-time support
+sessions already run as the user, so they open the chat window in-process.
+
 ## Agent auto-update
 
 The server hashes each agent build it has (SHA-256, re-hashed when the file changes). An
@@ -110,7 +117,7 @@ In:
 - Audit log page
 
 Not yet (planned):
-- WebRTC video, clipboard sync, chat
+- WebRTC video, clipboard sync
 - Code signing (needed to avoid SmartScreen warnings; appended config must then move to
   a signed-friendly spot such as the file name or a resource)
 - macOS and Linux agents (the agent compiles for Linux today with a demo screen source

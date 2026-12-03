@@ -69,6 +69,7 @@ const (
 	tpmReturnCmd  = 0x100
 	smCxSmIcon    = 49
 	menuAbout     = 1
+	menuChat      = 2
 	statusTimerID = 1
 )
 
@@ -125,6 +126,7 @@ type trayApp struct {
 	viewers      map[string]bool
 	firstRead    bool
 	promoteUntil time.Time
+	chat         *chatWindow
 }
 
 var theTray *trayApp
@@ -145,6 +147,12 @@ func runTray() {
 	t := &trayApp{icons: map[color.NRGBA]uintptr{}, viewers: map[string]bool{}, firstRead: true,
 		promoteUntil: time.Now().Add(2 * time.Minute)}
 	theTray = t
+	t.chat = startTrayChat(func(from, text string) {
+		if len(text) > 120 {
+			text = string([]rune(text)[:100]) + "…"
+		}
+		t.balloon("Message from "+from, text)
+	})
 	tbName, _ := windows.UTF16PtrFromString("TaskbarCreated")
 	r, _, _ := pRegisterWindowMsg.Call(uintptr(unsafe.Pointer(tbName)))
 	t.taskbarMsg = uint32(r)
@@ -318,6 +326,7 @@ func (t *trayApp) showMenu() {
 		add(mfString|mfGrayed, uintptr(101+i), line)
 	}
 	add(mfSeparator, 0, "")
+	add(mfString, menuChat, "Chat with technician")
 	add(mfString, menuAbout, "About Remora")
 
 	var pt struct{ X, Y int32 }
@@ -325,6 +334,9 @@ func (t *trayApp) showMenu() {
 	pSetForeground.Call(t.hwnd) // so the menu closes when clicking elsewhere
 	cmd, _, _ := pTrackPopupMenu.Call(menu, tpmRightBtn|tpmBottom|tpmReturnCmd, uintptr(pt.X), uintptr(pt.Y), 0, t.hwnd, 0)
 	pPostMessage.Call(t.hwnd, wmNull, 0, 0)
+	if cmd == menuChat {
+		t.chat.Open()
+	}
 	if cmd == menuAbout {
 		server := firstNonEmpty(t.status.Server, "not connected yet")
 		go msgBox(fmt.Sprintf("Remora remote support agent %s\n\nServer: %s\n\nThis computer can be reached by your support team. "+

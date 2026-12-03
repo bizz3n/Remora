@@ -131,6 +131,18 @@ transfer doesn't freeze the screen view on a slow link. Every transfer is in the
 with the path and size. On Windows the agent runs as SYSTEM, so the technician can reach
 every folder. That's the same power as controlling the desktop.
 
+## Chat
+
+Each connection opens in its own browser tab, so the dashboard stays where it was. In the
+viewer, click **Chat** to message the person at the computer. On Windows a small chat window
+pops up near the clock (without taking their keyboard away) and its taskbar button flashes;
+they type a reply and press Enter. They can also open it any time from the Remora tray icon
+(**Chat with technician**), and leave a message when nobody is connected. On macOS and Linux
+each message opens a dialog with a reply box (Linux needs zenity or kdialog; with only
+notify-send they see the message but can't reply). Conversations are kept per computer, so a
+technician who reconnects sees the last 50 messages. If a message can't be shown (nobody is
+signed in, or the agent is older than 0.3.0), the technician is told in the chat panel.
+
 ## Test
 
 ```bash
@@ -146,7 +158,7 @@ install tokens and support codes can't be reused, and checks the audit log.
 
 - **Video** is JPEG frames over WebSocket through the server (works through any firewall;
   uses more bandwidth than video codecs). WebRTC is the planned upgrade.
-- No clipboard sync or chat yet.
+- No clipboard sync yet.
 - **Windows:** the service shows the physical console session. Remote Desktop (RDP)
   sessions on servers aren't shown yet. Not yet tested on a real Windows PC.
 - **macOS:** needs to be built on a Mac, and should be signed and notarized with an Apple

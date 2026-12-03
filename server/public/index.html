@@ -152,7 +152,7 @@
   <!-- Remote viewer -->
   <section id="v-viewer" class="hidden">
     <header class="viewer-bar">
-      <button class="ghost" id="vw-close">← Back</button>
+      <button class="ghost" id="vw-close" title="Disconnect and close this tab">✕ Close</button>
       <strong id="vw-title"></strong>
       <span id="vw-status" class="pill"></span>
       <span class="spacer"></span>
@@ -165,12 +165,25 @@
       <label class="chk"><input type="checkbox" id="vw-control"> Control mouse and keyboard</label>
       <select id="vw-combo"><option value="">Send keys…</option><option value="cad">Ctrl+Alt+Del (Windows service agent)</option><option value="win">Windows / Start key</option><option value="alttab">Alt+Tab</option><option value="taskmgr">Ctrl+Shift+Esc</option></select>
       <button class="ghost" id="vw-paste" title="Type the text from your clipboard on the remote computer">Type clipboard</button>
+      <button class="ghost" id="vw-chat-btn" title="Send a message to the person at this computer">Chat <span id="vw-chat-unread" class="badge hidden"></span></button>
       <button class="ghost" id="vw-files-btn">Files</button>
       <button class="ghost" id="vw-fit">Fit</button>
       <button class="ghost" id="vw-full">Full screen</button>
     </header>
     <div class="vw-body">
       <div id="vw-stage" tabindex="0"><canvas id="vw-canvas"></canvas><div id="vw-msg"></div></div>
+      <aside id="vw-chat" class="hidden">
+        <div class="fp-head">
+          <strong>Chat with the user</strong>
+          <button class="ghost" id="ch-close" title="Close">✕</button>
+        </div>
+        <div id="ch-list" class="ch-list" aria-live="polite"></div>
+        <form id="ch-form" class="ch-form">
+          <textarea id="ch-input" rows="2" maxlength="2000" placeholder="Message the person at this computer" aria-label="Message"></textarea>
+          <button class="primary">Send</button>
+        </form>
+        <p class="small muted ch-hint">Enter sends, Shift+Enter adds a line. A chat window opens on their screen.</p>
+      </aside>
       <aside id="vw-files" class="hidden">
         <div class="fp-head">
           <strong>Files on remote computer</strong>
