@@ -17,6 +17,9 @@ type AgentStatus struct {
 	Error   string   `json:"error,omitempty"` // last connection error, if any
 	Viewers []string `json:"viewers"`         // technicians currently viewing
 	Version string   `json:"version"`         // agent version
+	// ChatPipe is the named pipe the tray icon connects to for chat (Windows). Only the
+	// helper can write this file, so the tray can trust the name.
+	ChatPipe string `json:"chatPipe,omitempty"`
 }
 
 var (
@@ -61,6 +64,13 @@ func setStatus(state, server, errText string) {
 func setStatusViewers(names []string) {
 	statusMu.Lock()
 	curStatus.Viewers = append([]string{}, names...)
+	statusMu.Unlock()
+	flushStatus()
+}
+
+func setStatusChatPipe(name string) {
+	statusMu.Lock()
+	curStatus.ChatPipe = name
 	statusMu.Unlock()
 	flushStatus()
 }

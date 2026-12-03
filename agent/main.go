@@ -32,7 +32,7 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-const version = "0.2.0"
+const version = "0.3.0"
 
 // Config is the persisted unattended-agent configuration.
 type Config struct {
@@ -306,6 +306,7 @@ func serve(ws *websocket.Conn, hello map[string]any, attended bool) (fatal bool,
 		s.streamC.Broadcast()
 		s.mu.Unlock()
 		close(s.done)
+		chatDetach(s)
 	}()
 
 	for {
@@ -327,6 +328,7 @@ func serve(ws *websocket.Conn, hello map[string]any, attended bool) (fatal bool,
 		switch m["type"] {
 		case "welcome":
 			log.Printf("connected as %v", m["id"])
+			chatAttach(s)
 			if !attended {
 				setStatus("connected", "", "")
 				go s.backgroundLoop()
@@ -377,6 +379,7 @@ func serve(ws *websocket.Conn, hello map[string]any, attended bool) (fatal bool,
 				names = append(names, fmt.Sprint(n))
 			}
 			viewersChanged(names)
+			chatViewersChanged(names)
 			if !attended {
 				setStatusViewers(names)
 			}
@@ -413,6 +416,8 @@ func serve(ws *websocket.Conn, hello map[string]any, attended bool) (fatal bool,
 		case "file-cancel":
 			id, _ := m["id"].(string)
 			s.files.remove(id)
+		case "chat":
+			s.chatFromServer(m)
 		case "snapshot":
 			poke(s.snapReq)
 		case "sysinfo-refresh":

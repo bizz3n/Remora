@@ -282,6 +282,7 @@ func runSessionHelper() {
 	if f, err := os.OpenFile(filepath.Join(dir, "session.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); err == nil {
 		log.SetOutput(f)
 	}
+	startChatPipe()
 	unattendedLoop()
 }
 

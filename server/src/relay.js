@@ -14,6 +14,23 @@ const VIEWER_MAX_MSG = 256 * 1024; // file chunks are 48 KB
 // slowest viewer's link and keeps lag low.
 const VIEWER_DRAIN_LIMIT = 128 * 1024;
 const QUALITY_PRESETS = ['auto', 'high', 'balanced', 'low', 'minimal'];
+const CHAT_MAX = 2000;          // characters per message
+const CHAT_HISTORY = 50;        // messages a viewer gets when it connects
+const CHAT_BURST = 20;          // messages per 10 s per sender before we drop
+
+function cleanChat(text) {
+  if (typeof text !== 'string') return '';
+  // eslint-disable-next-line no-control-regex
+  return text.replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '').trim().slice(0, CHAT_MAX);
+}
+function chatAllowed(holder) {
+  const t = Date.now();
+  holder.chatTimes = (holder.chatTimes || []).filter((x) => t - x < 10000);
+  if (holder.chatTimes.length >= CHAT_BURST) return false;
+  holder.chatTimes.push(t);
+  return true;
+}
+const chatRow = (r) => ({ id: r.id, ts: r.ts, from: r.sender, name: r.name, text: r.text });
 
 /** machineId -> live agent connection */
 export const agents = new Map();
@@ -93,6 +110,7 @@ export function createRelay({ authenticateUpgrade, clientIp, canView }) {
       .run(info.hostname, info.os, info.username, now(), ip, machine.id);
     const agent = {
       ws, id: machine.id, kind: machine.kind, ip, version: String(msg.version || '').slice(0, 20),
+      username: info.username,
       viewers: new Map(),          // viewerId -> viewer
       consented: new Set(),        // user ids allowed during this connection
       info: null, quality: null, streaming: false,
@@ -171,16 +189,27 @@ export function createRelay({ authenticateUpgrade, clientIp, canView }) {
         audit(t.viewer.user, ok ? (t.dir === 'down' ? 'file.downloaded' : 'file.uploaded') : 'file.transfer_failed',
           { target: agent.id, ip: t.viewer.ip, detail: { path: msg.path || t.path, size: msg.size ?? t.size, ...(ok ? {} : { error: String(msg.message).slice(0, 200), direction: t.dir }) } });
       }
+    } else if (msg.type === 'chat') {
+      const text = cleanChat(msg.text);
+      if (!text || !chatAllowed(agent)) return;
+      const name = agent.username ? agent.username.replace(/^.*\\/, '') : 'User';
+      const r = db.prepare(`INSERT INTO chat_messages (machine_id, ts, sender, name, text) VALUES (?,?,'user',?,?)`).run(agent.id, now(), name, text);
+      const out = { type: 'chat', ...chatRow({ id: Number(r.lastInsertRowid), ts: now(), sender: 'user', name, text }) };
+      for (const v of agent.viewers.values()) if (v.state === 'live') send(v.ws, out);
+    } else if (msg.type === 'chat-undelivered') {
+      const out = { type: 'chat-note', text: `Your message could not be shown: ${String(msg.reason || 'unknown reason').slice(0, 300)}` };
+      for (const v of agent.viewers.values()) if (v.state === 'live') send(v.ws, out);
     } else if (msg.type === 'ping') {
       db.prepare('UPDATE machines SET last_seen=? WHERE id=?').run(now(), agent.id);
     } else if (agent.kind !== 'unattended') {
       // details below are only kept for installed computers
     } else if (msg.type === 'sysinfo') {
       const info = saveInfo(agent.id, msg.info);
-      if (info.user !== undefined) db.prepare('UPDATE machines SET username=? WHERE id=?').run(info.user, agent.id);
+      if (info.user !== undefined) { db.prepare('UPDATE machines SET username=? WHERE id=?').run(info.user, agent.id); agent.username = String(info.user || ''); }
     } else if (msg.type === 'presence') {
       savePresence(agent.id, msg.idle);
-      db.prepare('UPDATE machines SET username=?, last_seen=? WHERE id=?').run(String(msg.user ?? '').slice(0, 100), now(), agent.id);
+      agent.username = String(msg.user ?? '').slice(0, 100);
+      db.prepare('UPDATE machines SET username=?, last_seen=? WHERE id=?').run(agent.username, now(), agent.id);
     } else if (msg.type === 'snapshot-unchanged') {
       snapshotUnchanged(agent.id);
     }
@@ -221,6 +250,8 @@ export function createRelay({ authenticateUpgrade, clientIp, canView }) {
     if (agent.info) send(v.ws, { type: 'info', ...agent.info });
     if (agent.quality) send(v.ws, { type: 'quality', ...agent.quality });
     if (agent.displays) send(v.ws, agent.displays);
+    const history = db.prepare('SELECT * FROM chat_messages WHERE machine_id=? ORDER BY id DESC LIMIT ?').all(agent.id, CHAT_HISTORY).reverse();
+    send(v.ws, { type: 'chat-history', supported: agentHasChat(agent.version), list: history.map(chatRow) });
     updateStreaming(agent);
     send(agent.ws, { type: 'keyframe' }); // the new viewer needs a full picture
     send(agent.ws, { type: 'viewers', list: viewerList(agent) });
@@ -277,6 +308,17 @@ export function createRelay({ authenticateUpgrade, clientIp, canView }) {
           send(agent.ws, { type: msg.type, id: msg.id, n: Number(msg.n) || 0 });
           if (msg.type === 'file-cancel') agent.transfers.delete(msg.id);
         }
+      } else if (msg.type === 'chat') {
+        const text = cleanChat(msg.text);
+        if (!text) return;
+        if (!agentHasChat(agent.version)) return send(ws, { type: 'chat-note', text: `This computer's Remora agent (${agent.version || 'unknown version'}) is too old for chat. Windows computers update themselves within a few minutes of reconnecting; others need the new installer.` });
+        if (!chatAllowed(v)) return send(ws, { type: 'chat-note', text: 'Slow down: too many messages in a few seconds.' });
+        const ts = now();
+        const r = db.prepare(`INSERT INTO chat_messages (machine_id, ts, sender, user_id, name, text) VALUES (?,?,'tech',?,?,?)`).run(machineId, ts, user.id, user.username, text);
+        const out = { type: 'chat', ...chatRow({ id: Number(r.lastInsertRowid), ts, sender: 'tech', name: user.username, text }) };
+        for (const o of agent.viewers.values()) if (o.state === 'live') send(o.ws, out);
+        send(agent.ws, { type: 'chat', from: user.username, text, ts });
+        if (!v.chatted) { v.chatted = true; audit(user, 'session.chat', { target: machineId, ip: v.ip }); }
       } else if (msg.type === 'quality' && QUALITY_PRESETS.includes(msg.preset)) {
         send(agent.ws, { type: 'quality', preset: msg.preset });
       } else if (msg.type === 'refresh') {
@@ -355,6 +397,12 @@ export const agentVersionOf = (id) => agents.get(id)?.version || '';
 export function agentTooOld(version) {
   const [a, b] = String(version || '0').split('.').map((n) => parseInt(n, 10) || 0);
   return a === 0 && b < 2;
+}
+
+/** Chat arrived in agent 0.3.0. */
+export function agentHasChat(version) {
+  const [a, b] = String(version || '0').split('.').map((n) => parseInt(n, 10) || 0);
+  return a > 0 || b >= 3;
 }
 
 /** Close a user's live views of machines they may no longer reach. */

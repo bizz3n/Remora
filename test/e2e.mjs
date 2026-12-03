@@ -56,11 +56,21 @@ try {
   const ctx = await browser.newContext({ viewport: { width: 1360, height: 860 } });
   const page = await ctx.newPage();
   page.on('pageerror', (e) => console.log('  page error:', e.message));
-  // Count screen data received by the technician's browser.
+  // Count screen data received by the technician's browser (viewers open in their own tab).
   const net = { bytes: 0, frames: 0, sizes: [] };
-  page.on('websocket', (ws) => ws.on('framereceived', (f) => {
+  ctx.on('page', (p) => p.on('websocket', (ws) => ws.on('framereceived', (f) => {
     if (typeof f.payload !== 'string') { net.bytes += f.payload.length; net.frames++; net.sizes.push(f.payload.length); }
-  }));
+  })));
+  // Clicking Connect opens the viewer in a new tab.
+  async function connect(from, button) {
+    const [vp] = await Promise.all([from.context().waitForEvent('page'), button.click()]);
+    vp.on('pageerror', (e) => console.log('  viewer page error:', e.message));
+    await vp.waitForSelector('#v-viewer:not(.hidden)');
+    return vp;
+  }
+  async function closeViewer(vp) {
+    await Promise.all([vp.waitForEvent('close'), vp.click('#vw-close').catch(() => {})]);
+  }
   const resetNet = () => { net.bytes = 0; net.frames = 0; net.sizes = []; };
 
   step('Sign in and enroll 2FA');
@@ -94,7 +104,11 @@ try {
   ok(reuse.status === 403, 'single-use install token cannot be reused');
   const agentHome = fs.mkdtempSync(path.join(os.tmpdir(), 'hd-home-'));
   fs.writeFileSync(path.join(agentHome, 'report-from-client.bin'), crypto.randomBytes(700 * 1024 + 123));
-  run('/opt/remora/remora-agent', ['run', '--insecure'], { env: { ...process.env, DISPLAY, HOME: agentHome } });
+  // A stand-in for zenity: records the chat dialog it was asked to show and types a reply.
+  const fakeBin = fs.mkdtempSync(path.join(os.tmpdir(), 'hd-bin-'));
+  const zenityLog = path.join(fakeBin, 'zenity.log');
+  fs.writeFileSync(path.join(fakeBin, 'zenity'), `#!/bin/sh\nprintf '%s\\n' "$@" >> ${zenityLog}\necho "Thanks, the printer is in the hallway"\n`, { mode: 0o755 });
+  run('/opt/remora/remora-agent', ['run', '--insecure'], { env: { ...process.env, DISPLAY, HOME: agentHome, PATH: `${fakeBin}:${process.env.PATH}` } });
 
   step('See the computer online and connect');
   await page.click('[data-tab=machines]');
@@ -102,10 +116,10 @@ try {
   await page.screenshot({ path: `${SHOTS}/04-computers.png` });
   ok(true, 'machine shows online in Acme Corp');
   resetNet();
-  await page.click('#m-rows button[data-act=connect]');
-  await waitFor(() => page.evaluate(() => document.querySelector('#vw-canvas').width > 100), 'first frame');
+  let vp = await connect(page, page.locator('#m-rows button[data-act=connect]'));
+  await waitFor(() => vp.evaluate(() => document.querySelector('#vw-canvas').width > 100), 'first frame');
   await sleep(800);
-  await page.screenshot({ path: `${SHOTS}/05-viewer.png` });
+  await vp.screenshot({ path: `${SHOTS}/05-viewer.png` });
   ok(true, 'live screen received from real X11 capture');
   const keyframe = net.sizes[0];
   console.log(`    first full picture: ${(keyframe / 1024).toFixed(1)} KB (1280x800, balanced)`);
@@ -113,21 +127,21 @@ try {
   ok(net.bytes < 2000, `idle screen sends almost nothing (${net.bytes} bytes in 3 s)`);
 
   step('Control: click into the text box and type');
-  await page.check('#vw-control');
-  await waitFor(async () => (await page.textContent('#vw-status')) === 'Controlling', 'control on');
+  await vp.check('#vw-control');
+  await waitFor(async () => (await vp.textContent('#vw-status')) === 'Controlling', 'control on');
   const box = await tpage.evaluate(() => {
     const r = document.querySelector('#t').getBoundingClientRect();
     return { x: window.screenX + r.x + 40, y: window.screenY + (window.outerHeight - window.innerHeight) + r.y + 30 };
   });
-  const cb = await page.locator('#vw-canvas').boundingBox();
+  const cb = await vp.locator('#vw-canvas').boundingBox();
   resetNet();
-  await page.mouse.click(cb.x + (box.x / 1280) * cb.width, cb.y + (box.y / 800) * cb.height);
+  await vp.mouse.click(cb.x + (box.x / 1280) * cb.width, cb.y + (box.y / 800) * cb.height);
   // (keyboard.type doesn't hold Shift for capitals, so press Shift explicitly like a person would)
-  await page.keyboard.press('Shift+KeyH');
-  await page.keyboard.type('ello from remora');
-  await page.keyboard.press('Shift+Digit1');
-  await page.keyboard.press('Enter');
-  await page.keyboard.type('line 2');
+  await vp.keyboard.press('Shift+KeyH');
+  await vp.keyboard.type('ello from remora');
+  await vp.keyboard.press('Shift+Digit1');
+  await vp.keyboard.press('Enter');
+  await vp.keyboard.type('line 2');
   await waitFor(async () => (await tpage.inputValue('#t')).includes('line 2'), 'typed text', 8000);
   const typed = await tpage.inputValue('#t');
   ok(typed === 'Hello from remora!\nline 2', `text arrived on the client exactly: ${JSON.stringify(typed)}`);
@@ -142,35 +156,53 @@ try {
   step('Quality presets');
   for (const preset of ['minimal', 'low', 'high']) {
     resetNet();
-    await page.selectOption('#vw-quality', preset);
-    await waitFor(() => net.frames > 0 && (page.textContent('#vw-stats').then((t) => t.includes(preset))), `${preset} applied`, 8000);
+    await vp.selectOption('#vw-quality', preset);
+    await waitFor(() => net.frames > 0 && (vp.textContent('#vw-stats').then((t) => t.includes(preset))), `${preset} applied`, 8000);
     console.log(`    ${preset}: full picture ${(net.sizes[0] / 1024).toFixed(1)} KB`);
   }
-  await page.selectOption('#vw-quality', 'auto');
+  await vp.selectOption('#vw-quality', 'auto');
   ok(true, 'quality presets switch live and show in the viewer');
   await sleep(700);
-  await page.screenshot({ path: `${SHOTS}/06-viewer-control.png` });
+  await vp.screenshot({ path: `${SHOTS}/06-viewer-control.png` });
 
   step('File transfer in both directions');
-  await page.click('#vw-files-btn');
-  await page.waitForSelector('#fp-list .fp-row');
-  ok((await page.inputValue('#fp-path')) === agentHome, 'file panel opens in the remote user\'s home folder');
+  await vp.click('#vw-files-btn');
+  await vp.waitForSelector('#fp-list .fp-row');
+  ok((await vp.inputValue('#fp-path')) === agentHome, 'file panel opens in the remote user\'s home folder');
   const upName = 'tool-from-technician.bin', upData = crypto.randomBytes(1024 * 1024 + 77);
-  await page.setInputFiles('#fp-input', { name: upName, mimeType: 'application/octet-stream', buffer: upData });
-  await page.waitForSelector('#fp-transfers .xfer:has-text("Saved to")', { timeout: 30000 });
+  await vp.setInputFiles('#fp-input', { name: upName, mimeType: 'application/octet-stream', buffer: upData });
+  await vp.waitForSelector('#fp-transfers .xfer:has-text("Saved to")', { timeout: 30000 });
   const landed = fs.readFileSync(path.join(agentHome, upName));
   ok(Buffer.compare(landed, upData) === 0, `upload arrived intact on the client (${(upData.length / 1048576).toFixed(2)} MB)`);
-  await page.setInputFiles('#fp-input', { name: upName, mimeType: 'application/octet-stream', buffer: Buffer.from('second copy') });
-  await page.waitForSelector(`#fp-transfers .xfer:has-text("${upName.replace('.bin', ' (1).bin')}")`, { timeout: 15000 });
+  await vp.setInputFiles('#fp-input', { name: upName, mimeType: 'application/octet-stream', buffer: Buffer.from('second copy') });
+  await vp.waitForSelector(`#fp-transfers .xfer:has-text("${upName.replace('.bin', ' (1).bin')}")`, { timeout: 15000 });
   ok(fs.existsSync(path.join(agentHome, 'tool-from-technician (1).bin')), 'existing files are never overwritten (saved as "name (1)")');
-  const row = page.locator('#fp-list .fp-row', { hasText: 'report-from-client.bin' });
-  const [dl] = await Promise.all([page.waitForEvent('download', { timeout: 30000 }), row.locator('button[data-dl]').click()]);
+  const row = vp.locator('#fp-list .fp-row', { hasText: 'report-from-client.bin' });
+  const [dl] = await Promise.all([vp.waitForEvent('download', { timeout: 30000 }), row.locator('button[data-dl]').click()]);
   const got = fs.readFileSync(await dl.path());
   ok(Buffer.compare(got, fs.readFileSync(path.join(agentHome, 'report-from-client.bin'))) === 0 && dl.suggestedFilename() === 'report-from-client.bin',
     `download arrived intact in the technician's browser (${(got.length / 1024).toFixed(0)} KB)`);
-  await page.locator('#fp-list .fp-row.dir .nm').first().click().catch(() => {});
-  await page.screenshot({ path: `${SHOTS}/06b-files.png` });
-  await page.click('#vw-close');
+  await vp.locator('#fp-list .fp-row.dir .nm').first().click().catch(() => {});
+  await vp.screenshot({ path: `${SHOTS}/06b-files.png` });
+  await vp.click('#fp-close');
+
+  step('Chat with the person at the computer');
+  await vp.click('#vw-chat-btn');
+  await vp.fill('#ch-input', 'Hi, I am looking at your printer settings now.');
+  await vp.press('#ch-input', 'Enter');
+  await vp.waitForSelector('#ch-list .ch-msg.mine:has-text("printer settings")');
+  await waitFor(() => fs.existsSync(zenityLog) && fs.readFileSync(zenityLog, 'utf8').includes('printer settings'), 'chat dialog on the computer', 8000);
+  ok(fs.readFileSync(zenityLog, 'utf8').includes('--entry'), 'message shows on the computer in a dialog with a reply box');
+  await vp.waitForSelector('#ch-list .ch-msg:not(.mine):has-text("printer is in the hallway")', { timeout: 8000 });
+  ok(true, 'the user\'s reply appears in the technician\'s chat panel');
+  await vp.screenshot({ path: `${SHOTS}/06c-chat.png` });
+  await closeViewer(vp);
+  ok(true, 'Close ends the session and closes the viewer tab');
+  vp = await connect(page, page.locator('#m-rows button[data-act=connect]'));
+  await vp.click('#vw-chat-btn');
+  await vp.waitForSelector('#ch-list .ch-msg:has-text("printer is in the hallway")');
+  ok(true, 'reconnecting shows the earlier conversation');
+  await vp.close();
 
   step('Attended session: client denies, then allows');
   await page.click('[data-tab=support]');
@@ -190,11 +222,11 @@ try {
   run(agentBin, ['--server', BASE, '--code', code1, '--demo', '--insecure']);
   await page.click('[data-tab=machines]');
   await page.waitForSelector('#m-rows .pill.amber');
-  await page.locator('#m-rows tr', { hasText: 'Jane at Acme' }).locator('button[data-act=connect]').click();
-  await waitFor(async () => (await page.textContent('#vw-status')) === 'Declined', 'decline');
+  vp = await connect(page, page.locator('#m-rows tr', { hasText: 'Jane at Acme' }).locator('button[data-act=connect]'));
+  await waitFor(async () => (await vp.textContent('#vw-status')) === 'Declined', 'decline');
   ok(true, 'client declined: technician sees nothing');
-  await page.screenshot({ path: `${SHOTS}/09-declined.png` });
-  await page.click('#vw-close');
+  await vp.screenshot({ path: `${SHOTS}/09-declined.png` });
+  await vp.close();
 
   await page.click('[data-tab=support]');
   await page.click('#f-session button.primary');
@@ -202,41 +234,41 @@ try {
   run(agentBin, ['--server', BASE, '--code', code2, '--demo', '--insecure', '--yes']);
   await page.click('[data-tab=machines]');
   await page.waitForSelector(`#m-rows .pill.amber:has-text("${code2}")`);
-  await page.locator('#m-rows tr', { hasText: code2 }).locator('button[data-act=connect]').click();
-  await waitFor(async () => (await page.textContent('#vw-status')) === 'Viewing', 'live after consent');
-  await waitFor(() => page.evaluate(() => document.querySelector('#vw-canvas').width > 100), 'attended frame');
+  vp = await connect(page, page.locator('#m-rows tr', { hasText: code2 }).locator('button[data-act=connect]'));
+  await waitFor(async () => (await vp.textContent('#vw-status')) === 'Viewing', 'live after consent');
+  await waitFor(() => vp.evaluate(() => document.querySelector('#vw-canvas').width > 100), 'attended frame');
   ok(true, 'client allowed: live view');
 
   step('Multiple monitors (demo agent has two 1280x720 monitors side by side)');
-  await page.waitForSelector('#vw-display:not(.hidden)');
-  const opts = await page.$$eval('#vw-display option', (os) => os.map((o) => o.textContent));
+  await vp.waitForSelector('#vw-display:not(.hidden)');
+  const opts = await vp.$$eval('#vw-display option', (os) => os.map((o) => o.textContent));
   ok(opts.length === 3 && opts[2] === 'All screens', `monitor picker offers: ${opts.join(', ')}`);
-  const ratio = () => page.evaluate(() => { const c = document.querySelector('#vw-canvas'); return c.width / c.height; });
+  const ratio = () => vp.evaluate(() => { const c = document.querySelector('#vw-canvas'); return c.width / c.height; });
   // Pixel brightness at a fraction of the picture, to find the agent's pointer marker.
-  const bright = (fx, fy) => page.evaluate(([fx, fy]) => {
+  const bright = (fx, fy) => vp.evaluate(([fx, fy]) => {
     const c = document.querySelector('#vw-canvas');
     const d = c.getContext('2d').getImageData(Math.round(fx * c.width), Math.round(fy * c.height), 1, 1).data;
     return d[0] > 235 && d[1] > 235 && d[2] > 235;
   }, [fx, fy]);
-  await page.selectOption('#vw-display', '-1');
+  await vp.selectOption('#vw-display', '-1');
   await waitFor(async () => Math.abs((await ratio()) - 2560 / 720) < 0.05, 'all-screens picture');
   ok(true, '"All screens" shows both monitors side by side');
-  await page.check('#vw-control');
-  await waitFor(async () => (await page.textContent('#vw-status')) === 'Controlling', 'control on');
-  const cb3 = await page.locator('#vw-canvas').boundingBox();
-  await page.mouse.move(cb3.x + 0.75 * cb3.width, cb3.y + 0.5 * cb3.height); // centre of monitor 2
+  await vp.check('#vw-control');
+  await waitFor(async () => (await vp.textContent('#vw-status')) === 'Controlling', 'control on');
+  const cb3 = await vp.locator('#vw-canvas').boundingBox();
+  await vp.mouse.move(cb3.x + 0.75 * cb3.width, cb3.y + 0.5 * cb3.height); // centre of monitor 2
   await waitFor(() => bright(0.75, 0.5), 'pointer on monitor 2 in all-screens view', 8000);
   ok(true, 'mouse position maps correctly across monitors in "All screens"');
   await sleep(300);
-  await page.screenshot({ path: `${SHOTS}/06a-all-screens.png` });
-  await page.selectOption('#vw-display', '1');
+  await vp.screenshot({ path: `${SHOTS}/06a-all-screens.png` });
+  await vp.selectOption('#vw-display', '1');
   await waitFor(async () => Math.abs((await ratio()) - 1280 / 720) < 0.05 && bright(0.5, 0.5), 'monitor 2 alone, pointer at its centre');
   ok(true, 'switching to monitor 2 shows only that monitor, with the pointer where expected');
-  const cb4 = await page.locator('#vw-canvas').boundingBox();
-  await page.mouse.move(cb4.x + 0.25 * cb4.width, cb4.y + 0.25 * cb4.height);
+  const cb4 = await vp.locator('#vw-canvas').boundingBox();
+  await vp.mouse.move(cb4.x + 0.25 * cb4.width, cb4.y + 0.25 * cb4.height);
   await waitFor(() => bright(0.25, 0.25), 'pointer follows on monitor 2', 8000);
   ok(true, 'mouse maps correctly within monitor 2');
-  await page.click('#vw-close');
+  await vp.close();
 
   const reused = spawn(agentBin, ['--server', BASE, '--code', code2, '--demo', '--insecure', '--yes']);
   const code = await new Promise((r) => reused.on('exit', r));
@@ -347,11 +379,11 @@ try {
   ok((await other.request.get(`${BASE}/api/audit`)).status() === 403, 'audit log stays admin-only');
 
   // Taking access away ends a live session right away.
-  await acme.click('#m-rows button[data-act=connect]');
-  await waitFor(() => acme.evaluate(() => document.querySelector('#vw-canvas').width > 100), 'limited user live view');
+  const acmeView = await connect(acme, acme.locator('#m-rows button[data-act=connect]'));
+  await waitFor(() => acmeView.evaluate(() => document.querySelector('#vw-canvas').width > 100), 'limited user live view');
   const acmeUser = (await page.request.get(`${BASE}/api/users`).then((r) => r.json())).find((u) => u.username === 'tech-acme');
   await page.request.patch(`${BASE}/api/users/${acmeUser.id}`, { data: { access: { all: false, groups: [], machines: [] } } });
-  await waitFor(async () => (await acme.textContent('#vw-status')) === 'Disconnected', 'live view closed after access removed', 8000);
+  await waitFor(async () => (await acmeView.textContent('#vw-status')) === 'Disconnected', 'live view closed after access removed', 8000);
   ok(true, 'removing access closes the technician\'s live session');
   // A single computer can be granted on its own.
   await page.request.patch(`${BASE}/api/users/${acmeUser.id}`, { data: { access: { all: false, groups: [], machines: [machineId] } } });
@@ -407,7 +439,7 @@ try {
   await page.waitForSelector('#a-rows tr');
   await page.screenshot({ path: `${SHOTS}/10-audit.png` });
   const actions = await page.$$eval('#a-rows code', (els) => els.map((e) => e.textContent));
-  for (const a of ['file.uploaded', 'file.downloaded', 'mfa.enrolled', 'installer.created', 'agent.enrolled', 'session.view_start', 'session.control_on', 'session.consent_denied', 'session.consent_granted', 'join.rejected', 'agent.update_offered', 'agent.update_failed', 'machine.snapshot_requested', 'user.access_changed', 'session.access_denied'])
+  for (const a of ['file.uploaded', 'file.downloaded', 'mfa.enrolled', 'installer.created', 'agent.enrolled', 'session.view_start', 'session.control_on', 'session.consent_denied', 'session.consent_granted', 'join.rejected', 'agent.update_offered', 'agent.update_failed', 'machine.snapshot_requested', 'user.access_changed', 'session.access_denied', 'session.chat'])
     ok(actions.includes(a), `audit has ${a}`);
 
   console.log(`\nALL PASSED. Screenshots in ${SHOTS}`);

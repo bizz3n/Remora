@@ -81,6 +81,16 @@ CREATE TABLE IF NOT EXISTS machine_details (
   snap_at INTEGER,      -- when the snapshot file was last confirmed current
   snap_taken_at INTEGER -- when the picture itself was taken
 );
+CREATE TABLE IF NOT EXISTS chat_messages (
+  id INTEGER PRIMARY KEY,
+  machine_id TEXT NOT NULL REFERENCES machines(id) ON DELETE CASCADE,
+  ts INTEGER NOT NULL,
+  sender TEXT NOT NULL CHECK (sender IN ('tech','user')),
+  user_id INTEGER,      -- technician (sender 'tech')
+  name TEXT NOT NULL DEFAULT '',
+  text TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS chat_machine ON chat_messages(machine_id, id DESC);
 `);
 
 export const now = () => Date.now();

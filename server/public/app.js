@@ -47,12 +47,13 @@ const guard = (fn) => async (...a) => { try { await fn(...a); } catch (e) { toas
 
 // ---------- views ----------
 let me = null;
+let brand = 'Remora';
 function show(view) {
   $$('body > section').forEach((s) => s.classList.toggle('hidden', s.id !== view));
 }
 async function boot() {
   const r = await api('GET', '/api/me');
-  document.title = r.brand; $$('.brand-name').forEach((e) => (e.textContent = r.brand));
+  brand = r.brand; document.title = r.brand; $$('.brand-name').forEach((e) => (e.textContent = r.brand));
   me = r.user;
   if (!me) return show('v-login');
   if (r.mfa === 'setup') return startMfaSetup();
@@ -61,6 +62,7 @@ async function boot() {
   $$('[data-admin]').forEach((e) => e.classList.toggle('hidden', me.role !== 'admin'));
   show('v-app');
   const h = location.hash.slice(1);
+  if (h.startsWith('view/')) return openViewerHere(decodeURIComponent(h.slice(5)));
   if (h.startsWith('machine/')) openMachine(decodeURIComponent(h.slice(8)));
   else openTab(h || 'machines');
 }
@@ -146,7 +148,7 @@ $('#m-online').addEventListener('change', renderMachines);
 $('#m-rows').addEventListener('click', guard(async (e) => {
   const act = e.target.dataset.act; if (!act) return;
   const m = machines.find((x) => x.id === e.target.closest('tr').dataset.id);
-  if (act === 'connect') openViewer(m);
+  if (act === 'connect') openViewerTab(m.id);
   if (act === 'details') openMachine(m.id);
   if (act === 'snap') await requestSnapshot(m.id, e.target);
   if (act === 'edit') {
@@ -263,7 +265,7 @@ $('#md-info-refresh').addEventListener('click', guard(async (e) => {
     for (let n = 0; n < 8 && current?.data?.infoAt === before; n++) { await sleepMs(1500); await loadMachine(); }
   } finally { e.target.disabled = false; }
 }));
-$('#md-connect').addEventListener('click', () => current?.data && openViewer({ ...current.data, returnTo: current.id }));
+$('#md-connect').addEventListener('click', () => current?.data && openViewerTab(current.id));
 $('#md-edit').addEventListener('click', guard(async () => {
   const d = current.data;
   const r = await dialog({ title: 'Edit computer', ok: 'Save', fields: [
@@ -428,11 +430,27 @@ $('#a-filter').addEventListener('input', () => { clearTimeout(auditDebounce); au
 $('#a-more').addEventListener('click', guard(() => loadAudit(false)));
 
 // ---------- remote viewer ----------
+// Each connection opens in its own browser tab (#view/<id>), so the dashboard stays put.
 let vw = null;
-let returnTo = null; // details page to go back to after the viewer closes
-function openViewer(m) {
-  returnTo = m.returnTo || null;
+function openViewerTab(id) {
+  const tab = window.open(`${location.pathname}#view/${encodeURIComponent(id)}`, '_blank');
+  if (!tab) toast('Your browser blocked the new tab. Allow pop-ups for this site and try again.', true);
+}
+async function openViewerHere(id) {
+  clearInterval(refreshTimer);
   show('v-viewer');
+  $('#vw-title').textContent = '';
+  try {
+    const m = await api('GET', `/api/machines/${encodeURIComponent(id)}`);
+    openViewer(m);
+  } catch (e) {
+    setStatus('Not available', 'red');
+    $('#vw-msg').textContent = e.message;
+  }
+}
+function openViewer(m) {
+  show('v-viewer');
+  document.title = `${m.name} · ${brand}`;
   clearInterval(refreshTimer);
   $('#vw-title').textContent = m.name;
   $('#vw-control').checked = false;
@@ -445,6 +463,7 @@ function openViewer(m) {
   $('#vw-quality').value = 'auto';
   $('#vw-display').classList.add('hidden');
   fp = { path: '', parent: '', entries: [] }; transfers.clear(); renderTransfers();
+  resetChat();
   $('#vw-files').classList.add('hidden');
   $('#vw-stats').textContent = '';
   const statsTimer = setInterval(() => {
@@ -484,6 +503,7 @@ function openViewer(m) {
     if (msg.type === 'quality') vw.quality = msg;
     if (msg.type === 'displays') renderDisplays(msg);
     if (msg.type.startsWith('fs-') || msg.type.startsWith('file-')) return onFileMessage(msg);
+    if (msg.type.startsWith('chat')) return onChatMessage(msg);
     if (msg.type === 'status') {
       if (msg.state === 'waiting-consent') { setStatus('Waiting for client', 'amber'); $('#vw-msg').textContent = 'Waiting for the client to click Allow on their screen…'; }
       if (msg.state === 'live') { vw.control = !!msg.control; $('#vw-control').checked = vw.control; setStatus(vw.control ? 'Controlling' : 'Viewing', 'green'); }
@@ -494,6 +514,75 @@ function openViewer(m) {
   ws.onclose = () => { if (vw?.ws === ws && !/Declined|Offline/.test($('#vw-status').textContent)) { setStatus('Disconnected', 'red'); } };
   $('#vw-stage').focus();
 }
+// ---------- chat ----------
+let chatUnread = 0;
+function resetChat() {
+  $('#ch-list').innerHTML = '';
+  $('#vw-chat').classList.add('hidden');
+  chatUnread = 0; renderUnread();
+}
+function renderUnread() {
+  const b = $('#vw-chat-unread');
+  b.textContent = chatUnread > 9 ? '9+' : String(chatUnread);
+  b.classList.toggle('hidden', chatUnread === 0);
+}
+function openChat(open = true) {
+  $('#vw-chat').classList.toggle('hidden', !open);
+  if (open) { chatUnread = 0; renderUnread(); const l = $('#ch-list'); l.scrollTop = l.scrollHeight; $('#ch-input').focus(); }
+  else $('#vw-stage').focus();
+}
+function chatLine(m) {
+  const mine = m.from === 'tech' && m.name === me?.username;
+  const el = document.createElement('div');
+  el.className = `ch-msg${mine ? ' mine' : ''}`;
+  const who = m.from === 'tech' ? (mine ? 'You' : `${m.name} (technician)`) : (m.name || 'User');
+  el.innerHTML = `<span class="who">${esc(who)} · ${esc(new Date(m.ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }))}</span>`;
+  el.append(document.createTextNode(m.text));
+  return el;
+}
+function chatNote(text, err = false) {
+  const el = document.createElement('div');
+  el.className = `ch-note${err ? ' err' : ''}`; el.textContent = text;
+  return el;
+}
+function addChat(el) {
+  const l = $('#ch-list');
+  const atEnd = l.scrollHeight - l.scrollTop - l.clientHeight < 40;
+  l.append(el);
+  if (atEnd) l.scrollTop = l.scrollHeight;
+}
+function onChatMessage(msg) {
+  if (msg.type === 'chat-history') {
+    $('#ch-list').innerHTML = '';
+    if (msg.list.length) addChat(chatNote('Earlier messages'));
+    msg.list.forEach((m) => addChat(chatLine(m)));
+    if (!msg.supported) addChat(chatNote("This computer's Remora agent is too old for chat. Windows computers update themselves shortly after they reconnect.", true));
+  } else if (msg.type === 'chat') {
+    addChat(chatLine(msg));
+    if (msg.from === 'user') {
+      if ($('#vw-chat').classList.contains('hidden')) { chatUnread++; renderUnread(); }
+      if (document.hidden) document.title = `💬 ${msg.name || 'User'} · ${brand}`;
+    }
+  } else if (msg.type === 'chat-note') {
+    addChat(chatNote(msg.text, true));
+    if ($('#vw-chat').classList.contains('hidden')) openChat(true);
+  }
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden && vw) document.title = `${vw.m.name} · ${brand}`; });
+$('#vw-chat-btn').addEventListener('click', () => openChat($('#vw-chat').classList.contains('hidden')));
+$('#ch-close').addEventListener('click', () => openChat(false));
+$('#ch-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const input = $('#ch-input'), text = input.value.trim();
+  if (!text) return;
+  if (vw?.ws.readyState !== 1) return addChat(chatNote('Not connected. The message was not sent.', true));
+  vsend({ type: 'chat', text });
+  input.value = '';
+});
+$('#ch-input').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('#ch-form').requestSubmit(); }
+});
+
 // ---------- file transfer ----------
 const fmtSize = (n) => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : n < 1073741824 ? `${(n / 1048576).toFixed(1)} MB` : `${(n / 1073741824).toFixed(2)} GB`;
 const transfers = new Map(); // id -> transfer
@@ -622,9 +711,11 @@ function setStatus(text, color = '') { const s = $('#vw-status'); s.textContent 
 function closeViewer() {
   if (vw) { vw.ws.close(); vw = null; }
   if (document.fullscreenElement) document.exitFullscreen();
+  window.close(); // works for tabs this dashboard opened
+  // Still here (the tab was opened by hand): show the dashboard instead.
+  document.title = brand;
   show('v-app');
-  if (returnTo) openMachine(returnTo); else openTab('machines');
-  returnTo = null;
+  openTab('machines');
 }
 function layout() {
   const c = $('#vw-canvas');
