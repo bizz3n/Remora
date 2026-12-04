@@ -210,7 +210,7 @@ func install(server, token string) error {
 	if err := saveConfig(cfg); err != nil {
 		return err
 	}
-	os.Chmod(configPath(), 0o644) // runs in the user's GUI session; TODO(service): privileged helper
+	protectConfig() // runs in the user's GUI session; TODO(service): privileged helper
 	plist := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -244,5 +244,24 @@ func uninstall() error {
 	os.Remove(launchAgent)
 	os.RemoveAll(macDir)
 	fmt.Println("Remora has been removed.")
+	return nil
+}
+
+const addToGroupHint = "sudo dseditgroup -o edit -a USERNAME -t user " + agentGroup
+
+func ensureAgentGroup() error {
+	if exec.Command("dseditgroup", "-o", "read", agentGroup).Run() == nil {
+		return nil
+	}
+	if out, err := exec.Command("dseditgroup", "-o", "create", "-r", "Remora agent", agentGroup).CombinedOutput(); err != nil {
+		return fmt.Errorf("dseditgroup: %v %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func addToAgentGroup(u string) error {
+	if out, err := exec.Command("dseditgroup", "-o", "edit", "-a", u, "-t", "user", agentGroup).CombinedOutput(); err != nil {
+		return fmt.Errorf("dseditgroup: %v %s", err, strings.TrimSpace(string(out)))
+	}
 	return nil
 }

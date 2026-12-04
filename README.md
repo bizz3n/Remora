@@ -90,7 +90,11 @@ how long the link is valid → Create installer.
   technician is connected (with a notification when one joins), amber while connecting,
   red when stopped. Click it for details.
 - macOS / Linux: paste the shown command into a terminal (it uses `sudo`). macOS then asks
-  for **Screen Recording** and **Accessibility** permission; both are needed.
+  for **Screen Recording** and **Accessibility** permission; both are needed. The agent's
+  key is readable only by root and the `remora` group, and the person who ran the install
+  command is added to it. If someone else also signs in to that computer and it should be
+  reachable while they do, add them: `sudo dseditgroup -o edit -a NAME -t user remora`
+  (macOS) or `sudo usermod -aG remora NAME` (Linux).
 
 **Computer details:** click a computer's name or thumbnail. Installed agents send a small
 snapshot of all screens (at most 960x540 JPEG, usually 15 to 60 KB) when they connect and

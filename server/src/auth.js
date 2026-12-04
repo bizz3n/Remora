@@ -86,7 +86,29 @@ export function getSession(token) {
 export const markMfa = (tokenHash) => db.prepare('UPDATE auth_sessions SET mfa_ok=1 WHERE token_hash=?').run(tokenHash);
 export const destroySession = (token) => db.prepare('DELETE FROM auth_sessions WHERE token_hash=?').run(sha256(token));
 export const destroyUserSessions = (userId) => db.prepare('DELETE FROM auth_sessions WHERE user_id=?').run(userId);
-export const pruneSessions = () => db.prepare('DELETE FROM auth_sessions WHERE expires_at < ?').run(now());
+export const pruneSessions = () => {
+  db.prepare('DELETE FROM auth_sessions WHERE expires_at < ?').run(now());
+  db.prepare('DELETE FROM trusted_devices WHERE expires_at < ?').run(now());
+  pruneAttempts();
+};
+
+// ---- trusted devices ----
+// A browser that completed a full sign-in (password + 2FA) gets a long-lived device cookie.
+// Wrong passwords from elsewhere lock the account only for browsers without one, so nobody
+// can keep a technician locked out by guessing on purpose.
+const DEVICE_MS = 90 * 86400 * 1000;
+export function createDevice(userId) {
+  const token = randomToken();
+  db.prepare('INSERT INTO trusted_devices (token_hash,user_id,expires_at) VALUES (?,?,?)').run(sha256(token), userId, now() + DEVICE_MS);
+  return token;
+}
+/** The user id this device cookie belongs to, or null. */
+export function deviceUserId(token) {
+  if (!token) return null;
+  const r = db.prepare('SELECT user_id FROM trusted_devices WHERE token_hash=? AND expires_at>?').get(sha256(token), now());
+  return r ? r.user_id : null;
+}
+export const DEVICE_COOKIE_MAX_AGE = DEVICE_MS / 1000;
 
 // ---- login rate limiting (in memory) ----
 const attempts = new Map(); // key -> {n, until}
@@ -100,6 +122,17 @@ export function recordFailure(key) {
   else a.n++;
 }
 export const clearFailures = (key) => attempts.delete(key);
+function pruneAttempts() { for (const [k, a] of attempts) if (a.until < now()) attempts.delete(k); }
+
+/** Rate-limit key for an address. IPv6 is grouped by /64, since one user usually has a whole /64. */
+export function ipKey(ip = '') {
+  ip = String(ip).replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/i, '');
+  if (!ip.includes(':')) return ip;
+  const [head, tail = ''] = ip.split('%')[0].split('::');
+  const h = head ? head.split(':') : [], t = ip.includes('::') && tail ? tail.split(':') : [];
+  const full = ip.includes('::') ? [...h, ...Array(Math.max(0, 8 - h.length - t.length)).fill('0'), ...t] : h;
+  return full.slice(0, 4).map((x) => (parseInt(x, 16) || 0).toString(16)).join(':') + '::/64';
+}
 
 export function parseCookies(header = '') {
   const out = {};

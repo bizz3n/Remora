@@ -100,6 +100,9 @@ try {
   fs.writeFileSync(bin, Buffer.from(await (await fetch(url)).arrayBuffer()), { mode: 0o755 });
   console.log(execFileSync(bin, ['install', '--server', BASE, '--token', token, '--insecure']).toString().trim());
   ok(fs.existsSync('/etc/remora/agent.json') && fs.existsSync('/etc/xdg/autostart/remora-agent.desktop'), 'installed config + autostart entry');
+  const cst = fs.statSync('/etc/remora/agent.json');
+  const remoraGid = execFileSync('getent', ['group', 'remora']).toString().split(':')[2];
+  ok((cst.mode & 0o777) === 0o640 && String(cst.gid) === remoraGid.trim(), 'machine key readable only by root and the remora group');
   const reuse = await fetch(BASE + '/api/agent/enroll', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token, hostname: 'x' }) });
   ok(reuse.status === 403, 'single-use install token cannot be reused');
   const agentHome = fs.mkdtempSync(path.join(os.tmpdir(), 'hd-home-'));
