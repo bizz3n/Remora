@@ -283,11 +283,11 @@ async function loadSessions() {
     || '<tr><td colspan="5" class="muted">No codes waiting.</td></tr>';
 }
 formHandler($('#f-session'), async (d, f) => {
-  const r = await api('POST', '/api/sessions', d); f.reset();
+  const r = await api('POST', '/api/sessions', { ...d, hours: Number(d.hours) }); f.reset();
   const box = $('#new-code');
   box.classList.remove('hidden');
   box.innerHTML = `<div class="big-code">${esc(r.code)}</div>
-    <p>Give the client this code, or send them the link. It works once and expires in 8 hours.</p>
+    <p>Give the client this code, or send them the link. It works once and expires in ${r.hours} hour${r.hours === 1 ? '' : 's'} (${esc(fmtTime(r.expiresAt))}).</p>
     <div class="row"><input readonly value="${esc(r.joinUrl)}"><button class="ghost" data-copy="${esc(r.joinUrl)}">Copy link</button></div>`;
   loadSessions();
 });

@@ -17,7 +17,9 @@ const PUBLIC_DIR = path.resolve(import.meta.dirname, '../public');
 const TLS = process.env.TLS_CERT && process.env.TLS_KEY;
 const TRUST_PROXY = process.env.TRUST_PROXY === '1';
 const BRAND = process.env.BRAND_NAME || 'Remora';
-const SUPPORT_CODE_TTL_MS = 8 * 60 * 60 * 1000; // attended support codes stay valid for 8 hours
+// Attended support codes: technicians pick how long each one stays valid.
+const SUPPORT_CODE_HOURS = { default: 8, min: 1, max: 48 };
+const SUPPORT_CODE_DIGITS = 8;
 
 // ---------- bootstrap first admin ----------
 if (!db.prepare('SELECT 1 FROM users LIMIT 1').get()) {
@@ -96,7 +98,7 @@ const availableTargets = () => Object.entries(TARGETS).filter(([, t]) => fs.exis
 // ---------- support codes ----------
 function newCode() {
   for (let i = 0; i < 20; i++) {
-    const code = String(crypto.randomInt(0, 1e6)).padStart(6, '0');
+    const code = String(crypto.randomInt(0, 10 ** SUPPORT_CODE_DIGITS)).padStart(SUPPORT_CODE_DIGITS, '0');
     if (!db.prepare("SELECT 1 FROM support_sessions WHERE code=? AND status='waiting' AND expires_at>?").get(code, now())) {
       db.prepare('DELETE FROM support_sessions WHERE code=?').run(code);
       return code;
@@ -275,12 +277,15 @@ route('GET', '/api/sessions', async (req, res) => {
 });
 route('POST', '/api/sessions', async (req, res) => {
   const s = requireUser(req);
-  const { label = '' } = await readJson(req);
+  const { label = '', hours = SUPPORT_CODE_HOURS.default } = await readJson(req);
+  const h = Number(hours);
+  if (!Number.isInteger(h) || h < SUPPORT_CODE_HOURS.min || h > SUPPORT_CODE_HOURS.max) bad(`Hours must be a whole number from ${SUPPORT_CODE_HOURS.min} to ${SUPPORT_CODE_HOURS.max}.`);
   const code = newCode();
+  const expiresAt = now() + h * 60 * 60 * 1000;
   db.prepare('INSERT INTO support_sessions (code,label,created_by,expires_at,created_at) VALUES (?,?,?,?,?)')
-    .run(code, String(label).slice(0, 100), s.id, now() + SUPPORT_CODE_TTL_MS, now());
-  audit(s, 'join.code_created', { target: code, ip: clientIp(req), detail: { label } });
-  json(res, 200, { code, joinUrl: `${publicUrl(req)}/join?code=${code}` });
+    .run(code, String(label).slice(0, 100), s.id, expiresAt, now());
+  audit(s, 'join.code_created', { target: code, ip: clientIp(req), detail: { label, hours: h } });
+  json(res, 200, { code, hours: h, expiresAt, joinUrl: `${publicUrl(req)}/join?code=${code}` });
 });
 route('DELETE', '/api/sessions/:code', async (req, res, p) => {
   const s = requireUser(req);

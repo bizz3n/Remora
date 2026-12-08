@@ -50,7 +50,7 @@ type Embedded struct {
 
 var (
 	flagServer   = flag.String("server", "", "server URL, e.g. https://support.example.com")
-	flagCode     = flag.String("code", "", "6 digit support code (attended session)")
+	flagCode     = flag.String("code", "", "8 digit support code (attended session)")
 	flagToken    = flag.String("token", "", "install token (with the install command)")
 	flagDemo     = flag.Bool("demo", false, "send a generated test screen instead of the real one (testing only)")
 	flagInsecure = flag.Bool("insecure", false, "allow unencrypted http:// servers (testing only)")

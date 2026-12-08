@@ -108,6 +108,7 @@
         <div class="toolbar"><h2>Support sessions</h2></div>
         <form class="card inline" id="f-session">
           <label>Client or ticket (optional)<input name="label" maxlength="100" placeholder="e.g. Jane at Acme, ticket 4411"></label>
+          <label>Valid for (hours)<input name="hours" type="number" min="1" max="48" step="1" value="8" required></label>
           <button class="primary">Create support code</button>
         </form>
         <div id="new-code" class="card hidden"></div>
