@@ -116,7 +116,7 @@ computer is closed straight away. Existing users keep **All computers**.
 
 **Attended (one-time help):** Support sessions tab → Create support code. Send the client
 the link (or the 6 digit code for `https://your-server/join`). They download and run the
-app, then click **Allow** when it asks. Codes work once and expire after 30 minutes.
+app, then click **Allow** when it asks. Codes work once and expire after 8 hours.
 
 ## Multiple monitors
 

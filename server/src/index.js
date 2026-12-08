@@ -17,6 +17,7 @@ const PUBLIC_DIR = path.resolve(import.meta.dirname, '../public');
 const TLS = process.env.TLS_CERT && process.env.TLS_KEY;
 const TRUST_PROXY = process.env.TRUST_PROXY === '1';
 const BRAND = process.env.BRAND_NAME || 'Remora';
+const SUPPORT_CODE_TTL_MS = 8 * 60 * 60 * 1000; // attended support codes stay valid for 8 hours
 
 // ---------- bootstrap first admin ----------
 if (!db.prepare('SELECT 1 FROM users LIMIT 1').get()) {
@@ -277,7 +278,7 @@ route('POST', '/api/sessions', async (req, res) => {
   const { label = '' } = await readJson(req);
   const code = newCode();
   db.prepare('INSERT INTO support_sessions (code,label,created_by,expires_at,created_at) VALUES (?,?,?,?,?)')
-    .run(code, String(label).slice(0, 100), s.id, now() + 30 * 60 * 1000, now());
+    .run(code, String(label).slice(0, 100), s.id, now() + SUPPORT_CODE_TTL_MS, now());
   audit(s, 'join.code_created', { target: code, ip: clientIp(req), detail: { label } });
   json(res, 200, { code, joinUrl: `${publicUrl(req)}/join?code=${code}` });
 });

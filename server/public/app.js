@@ -279,7 +279,7 @@ $('#md-edit').addEventListener('click', guard(async () => {
 async function loadSessions() {
   const rows = await api('GET', '/api/sessions');
   $('#s-rows').innerHTML = rows.map((s) => `<tr><td class="code">${esc(s.code)}</td><td>${esc(s.label)}</td><td>${esc(s.createdBy)}</td>
-    <td>${new Date(s.expiresAt).toLocaleTimeString()}</td><td class="actions"><button class="ghost" data-copy="${esc(location.origin)}/join?code=${esc(s.code)}">Copy link</button><button class="ghost danger-text" data-cancel="${esc(s.code)}">Cancel</button></td></tr>`).join('')
+    <td>${fmtTime(s.expiresAt)}</td><td class="actions"><button class="ghost" data-copy="${esc(location.origin)}/join?code=${esc(s.code)}">Copy link</button><button class="ghost danger-text" data-cancel="${esc(s.code)}">Cancel</button></td></tr>`).join('')
     || '<tr><td colspan="5" class="muted">No codes waiting.</td></tr>';
 }
 formHandler($('#f-session'), async (d, f) => {
@@ -287,7 +287,7 @@ formHandler($('#f-session'), async (d, f) => {
   const box = $('#new-code');
   box.classList.remove('hidden');
   box.innerHTML = `<div class="big-code">${esc(r.code)}</div>
-    <p>Give the client this code, or send them the link. It works once and expires in 30 minutes.</p>
+    <p>Give the client this code, or send them the link. It works once and expires in 8 hours.</p>
     <div class="row"><input readonly value="${esc(r.joinUrl)}"><button class="ghost" data-copy="${esc(r.joinUrl)}">Copy link</button></div>`;
   loadSessions();
 });

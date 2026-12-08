@@ -99,6 +99,14 @@ test('support codes cannot be guessed by connecting as an agent', { timeout: 300
   assert.equal((await ben.api('GET', '/api/join/' + real)).status, 200, 'the code is still waiting for the real customer');
 });
 
+test('support codes stay valid for 8 hours', async () => {
+  const before = Date.now();
+  const c = (await ben.api('POST', '/api/sessions', { label: 'long day' })).body.code;
+  const s = (await ben.api('GET', '/api/sessions')).body.find((x) => x.code === c);
+  const hours = (s.expiresAt - before) / 3600e3;
+  assert.ok(hours > 7.99 && hours < 8.01, `expires after ${hours} hours`);
+});
+
 test('disabling, resetting or deleting a technician ends their open sessions', { timeout: 30000 }, async () => {
   const admin = ben;
   // An installed computer, connected with a fake agent.
