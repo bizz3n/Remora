@@ -131,7 +131,7 @@ dialog::backdrop { background: rgba(0,0,0,.45); }
 
 /* client join page */
 .join .steps { padding-left: 18px; } .join .steps li { margin: 6px 0; }
-.join .codebox { font: 600 28px ui-monospace, Consolas, monospace; letter-spacing: .3em; text-align: center; }
+.join .codebox { font: 600 28px ui-monospace, Consolas, monospace; letter-spacing: .2em; text-align: center; }
 .join pre { white-space: pre-wrap; word-break: break-all; background: var(--bg); padding: 10px; border-radius: 8px; font-size: 12.5px; }
 
 /* computer list thumbnails */

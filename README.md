@@ -115,8 +115,8 @@ on live control and file transfer. When access is taken away, any open session t
 computer is closed straight away. Existing users keep **All computers**.
 
 **Attended (one-time help):** Support sessions tab → Create support code. Send the client
-the link (or the 6 digit code for `https://your-server/join`). They download and run the
-app, then click **Allow** when it asks. Codes work once and expire after 30 minutes.
+the link (or the 8 digit code for `https://your-server/join`). They download and run the
+app, then click **Allow** when it asks. Codes work once and expire after 8 hours by default (the technician can pick 1 to 48 hours when creating the code). Codes are 8 digits.
 
 ## Multiple monitors
 

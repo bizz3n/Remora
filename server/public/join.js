@@ -41,4 +41,4 @@ async function go(code) {
 
 $('#f-code').addEventListener('submit', (e) => { e.preventDefault(); go(new FormData(e.target).get('code').trim()); });
 const pre = new URLSearchParams(location.search).get('code');
-if (pre && /^\d{6}$/.test(pre)) { $('#f-code [name=code]').value = pre; go(pre); }
+if (pre && /^\d{8}$/.test(pre)) { $('#f-code [name=code]').value = pre; go(pre); }

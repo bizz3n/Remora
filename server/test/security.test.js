@@ -90,13 +90,28 @@ test('support codes cannot be guessed by connecting as an agent', { timeout: 300
   };
   // IPv6 addresses in the same /64 share a limit.
   for (let i = 0; i < 5; i++) {
-    const guess = String((Number(real) + 1 + i) % 1e6).padStart(6, '0');
+    const guess = String((Number(real) + 1 + i) % 1e8).padStart(8, '0');
     assert.equal((await hello(`2001:db8:1:2::${i + 1}`, guess)).why, 4003);
   }
   const r = await hello('2001:db8:1:2::99', real);
   assert.equal(r.why, 4029, 'the right code is refused once the address has been guessing');
   assert.match(r.msgs[0].message, /Too many attempts/);
   assert.equal((await ben.api('GET', '/api/join/' + real)).status, 200, 'the code is still waiting for the real customer');
+});
+
+test('support codes are 8 digits and last 8 hours unless the technician picks 1 to 48', async () => {
+  const lasts = async (body) => {
+    const before = Date.now();
+    const r = await ben.api('POST', '/api/sessions', body);
+    assert.equal(r.status, 200);
+    assert.match(r.body.code, /^\d{8}$/);
+    const s = (await ben.api('GET', '/api/sessions')).body.find((x) => x.code === r.body.code);
+    return Math.round((s.expiresAt - before) / 60e3) / 60;
+  };
+  assert.equal(await lasts({ label: 'long day' }), 8);
+  assert.equal(await lasts({ hours: 1 }), 1);
+  assert.equal(await lasts({ hours: 48 }), 48);
+  for (const hours of [0, 49, 2.5, 'x']) assert.equal((await ben.api('POST', '/api/sessions', { hours })).status, 400, `hours=${hours}`);
 });
 
 test('disabling, resetting or deleting a technician ends their open sessions', { timeout: 30000 }, async () => {
